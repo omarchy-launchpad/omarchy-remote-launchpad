@@ -258,11 +258,9 @@ pub fn can_install_agent() -> bool {
 
 pub fn install_agent(host: &Host) -> Result<Task<()>, String> {
     let Some(path) = agent_archive() else {
-        if let Host::Ssh(destination) = host
-            && let Some(installer) = source_agent_installer()
-        {
+        if let Some(installer) = source_agent_installer() {
             let mut command = Command::new("/bin/bash");
-            command.arg(installer).arg(destination);
+            command.arg(installer).arg(host.name());
             return Task::spawn(command, |mut stdout, _stdin| {
                 io::copy(&mut stdout, &mut io::sink()).map(|_| ())
             });

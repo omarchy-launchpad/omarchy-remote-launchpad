@@ -6,6 +6,9 @@ mod config;
 #[path = "../../src/dock_apps.rs"]
 mod dock_apps;
 #[cfg(target_os = "macos")]
+#[path = "../../src/instance.rs"]
+mod instance;
+#[cfg(target_os = "macos")]
 #[path = "../../src/launcher.rs"]
 mod launcher;
 #[cfg(target_os = "macos")]
@@ -60,7 +63,11 @@ mod ui {
         })
     }
 
-    fn pump_until(delegate: &Delegate, mut ready: impl FnMut() -> bool) {
+    fn pump_until(delegate: &Delegate, ready: impl FnMut() -> bool) {
+        pump_until_timeout(delegate, Duration::from_secs(30), ready);
+    }
+
+    fn pump_until_timeout(delegate: &Delegate, timeout: Duration, mut ready: impl FnMut() -> bool) {
         let start = Instant::now();
         loop {
             delegate.tick(sel!(tick:), None);
@@ -72,7 +79,7 @@ mod ui {
             if ready() {
                 return;
             }
-            if start.elapsed() > Duration::from_secs(30) {
+            if start.elapsed() > timeout {
                 panic!("timed out waiting for fixture state");
             }
             NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
@@ -193,42 +200,70 @@ mod ui {
             assert_eq!(input.stringValue().to_string(), "Omarchy");
             let save_vm = button("Create & Open");
             assert!(!save_vm.isHidden());
-            if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_VM_RUNTIME").is_some() {
-                delegate.with(|controller| {
-                    controller
-                        .machines
-                        .use_vm_data_directory(root.join("vm-data"))
-                });
-                let editor = input
-                    .currentEditor()
-                    .expect("Create VM focuses the name field");
-                editor.setString(&text("Runtime onboarding fixture"));
+            if let Some(data) = std::env::var_os("OMARCHY_LAUNCHPAD_TEST_PROVISION_CACHE") {
+                let data = std::path::PathBuf::from(data);
+                assert!(
+                    crate::config::vm_ssh_directory().starts_with(&data),
+                    "Use a temporary HOME inside the VM test directory."
+                );
+                delegate.with(|controller| controller.machines.use_vm_data_directory(data.clone()));
                 unsafe { save_vm.performClick(None) };
                 assert_eq!(table.numberOfRows(), 1);
-                let labels = || {
-                    subviews
+                let machine = crate::machine_store::load(&machine_path).unwrap().remove(0);
+                let target = machine.host().unwrap();
+                let mut previous = Vec::new();
+                pump_until_timeout(&delegate, Duration::from_secs(600), || {
+                    let feedback: Vec<_> = subviews
                         .iter()
                         .filter_map(|view| view.downcast::<NSTextField>().ok())
+                        .filter(|field| !field.isEditable())
                         .map(|field| field.stringValue().to_string())
-                        .collect::<Vec<_>>()
-                };
-                assert!(
-                    labels()
-                        .iter()
-                        .any(|label| label == "Preparing the Omarchy runtime…")
-                );
-                pump_until(&delegate, || {
-                    labels().iter().any(|label| {
-                        label.starts_with("Starting Omarchy")
-                            || label.starts_with("Downloading the Omarchy image")
-                            || label.contains("not enough free space")
-                    })
+                        .collect();
+                    if feedback != previous {
+                        eprintln!("VM setup status: {feedback:?}");
+                        previous.clone_from(&feedback);
+                    }
+                    assert!(
+                        !feedback
+                            .iter()
+                            .any(|label| label.contains("finish Set up access.")
+                                || label.contains("Click Open VM to retry.")
+                                || label.contains("Sign in to Omarchy.")
+                                || label.contains("VM stopped.")
+                                || label.starts_with("Omarchy stopped")
+                                || label.contains("run mode configuration")
+                                || label.contains("Startup details:")),
+                        "{feedback:?}"
+                    );
+                    let connected = Host::load_from(&target_path)
+                        .is_ok_and(|host| host.name() == target.name());
+                    if connected {
+                        assert!(
+                            feedback
+                                .iter()
+                                .any(|label| label.starts_with("Connected to")),
+                            "{feedback:?}"
+                        );
+                    }
+                    connected
                 });
-                let runtime = root.join(
-                    "vm-data/Runtime/Try Omarchy v1.4.1.app/Contents/MacOS/omarchy-vm-helper",
+                let workspace = machine.vm_storage(&data.join("VMs")).unwrap().unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                let password = workspace.join("shell/guest-password");
+                assert_eq!(
+                    password.metadata().unwrap().permissions().mode() & 0o777,
+                    0o600
                 );
-                assert!(runtime.is_file());
-                println!("Create & Open installed the signed runtime and started it directly.");
+                assert_eq!(
+                    std::fs::read_to_string(password).unwrap().trim_end().len(),
+                    32
+                );
+                assert!(remove.isEnabled());
+                unsafe { remove.performClick(None) };
+                assert_eq!(table.numberOfRows(), 0);
+                println!(
+                    "Create & Open provisioned a guest with form defaults and loaded its apps."
+                );
             }
         }
         panel.close();

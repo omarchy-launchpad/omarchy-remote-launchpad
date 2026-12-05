@@ -5,7 +5,8 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 cargo build --release --locked
 contents=dist/omarchy-launchpad.app/Contents
 mkdir -p "$contents/MacOS" "$contents/Resources"
-install -m 755 scripts/local-vm scripts/install-vm-runtime "$contents/Resources"
+install -m 755 scripts/local-vm scripts/install-vm-runtime scripts/prepare-vm-disk \
+    scripts/vm-first-boot scripts/vm-first-boot-seed "$contents/Resources"
 if [ -n "${OMARCHY_LAUNCHPAD_LINUX_AGENTS:-}" ]; then
     COPYFILE_DISABLE=1 tar -C "$OMARCHY_LAUNCHPAD_LINUX_AGENTS" --no-xattrs \
         -cf "$contents/Resources/linux-agents.tar" x11-bridge-agent-aarch64 x11-bridge-agent-x86_64

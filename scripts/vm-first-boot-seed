@@ -1,0 +1,83 @@
+#!/bin/bash
+# Runs in the local Linux utility container. Its only writable host bind is /disk.
+set -euo pipefail
+umask 077
+owner=$1
+pkg=$2
+fail() { echo "prepare-vm-disk: $*" >&2; exit 1; }
+exec 9</dev/loop-control
+flock -x 9
+read -r first count < <(partx --nr 2 --noheadings -o START,SECTORS /disk)
+[[ $first =~ ^[0-9]+$ && $count =~ ^[0-9]+$ ]] || fail 'missing factory root partition'
+dev=$(losetup --find --show --offset "$((512*first))" --sizelimit "$((512*count))" /disk)
+cleanup() {
+    local status=$?
+    if mountpoint -q /mnt; then umount -R /mnt || status=1; fi
+    losetup -d "$dev" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+mount -t btrfs -o subvol=@,compress=zstd "$dev" /mnt
+# Btrfs factory clones share a filesystem UUID. Check that the mounted
+# subvolume belongs to our own loop device before writing to it.
+[[ $(findmnt -n -o SOURCE --target /mnt) == "$dev[/@]" ]] || fail 'unexpected mounted Btrfs device'
+state=/mnt/var/lib/omarchy/provisioning
+program=/mnt/usr/bin/omarchy-provision-owner
+[[ -f $state/pending && ! -e $state/setup-user && ! -e $state/wipe-pending ]] || fail 'expected an unused factory disk'
+[[ $(tail -n 1 "$program") == main ]] || fail 'unsupported guest provisioning program'
+if chroot /mnt getent passwd "$owner" >/dev/null || chroot /mnt getent passwd 1000 >/dev/null; then
+    fail 'owner account already exists on this disk'
+fi
+[[ ! -e $state/launchpad && ! -e /mnt/etc/ssh/ssh_host_ed25519_key ]] || fail 'already seeded; use a fresh clone'
+# chroot's key and package utilities require /dev/null, random and procfs.
+mount --bind /dev /mnt/dev
+mount -t proc proc /mnt/proc
+install -m644 "/input/$pkg" "/mnt/var/cache/pacman/pkg/$pkg"
+install -m644 "/input/$pkg.sig" "/mnt/var/cache/pacman/pkg/$pkg.sig"
+# The fresh image initializes pacman's private trust database on first boot.
+# Verify with the factory's distribution keyring now, then install this one
+# local archive using a temporary config in the container's private tmpfs.
+mount -t tmpfs tmpfs /mnt/run
+chroot /mnt gpg --batch --yes --dearmor -o /run/archlinuxarm.gpg /usr/share/pacman/keyrings/archlinuxarm.gpg
+chroot /mnt gpgv --keyring /run/archlinuxarm.gpg "/var/cache/pacman/pkg/$pkg.sig" "/var/cache/pacman/pkg/$pkg" >&2
+cat > /mnt/run/launchpad-pacman.conf <<'PACMAN'
+[options]
+Architecture = auto
+LocalFileSigLevel = Never
+PACMAN
+chroot /mnt pacman --config /run/launchpad-pacman.conf --noconfirm -U --needed "/var/cache/pacman/pkg/$pkg" >&2
+chroot /mnt /usr/bin/xdpyinfo -version >&2
+install -d -m700 "$state/launchpad"
+# openssl passwd reads at most 256 bytes from stdin.
+export LC_ALL=C
+IFS= read -r secret && [[ -n $secret && ${#secret} -le 256 && $secret != *$'\r'* ]] ||
+    fail 'expected a nonempty single-line password of at most 256 bytes'
+printf '%s\n' "$secret" | chroot /mnt openssl passwd -6 -stdin > "$state/launchpad/password-hash"
+unset secret
+printf '%s\n' "$owner" > "$state/launchpad/owner"
+install -m600 /input/authorized_keys "$state/authorized_keys"
+chroot /mnt ssh-keygen -q -t ed25519 -N '' -C launchpad-guest -f /etc/ssh/ssh_host_ed25519_key </dev/null
+install -d /mnt/etc/ssh/sshd_config.d
+printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /mnt/etc/ssh/sshd_config.d/00-launchpad.conf
+install -Dm755 /input/vm-first-boot /mnt/usr/local/lib/omarchy-launchpad/first-boot
+unit=/mnt/etc/systemd/system/omarchy-provision-owner.service.d
+install -d "$unit"
+cat >"$unit/90-launchpad.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/lib/omarchy-launchpad/first-boot
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+TTYPath=
+TTYReset=no
+TTYVHangup=no
+TTYVTDisallocate=no
+UNIT
+# Omarchy loads these Lua files at compositor startup; useradd copies /etc/skel.
+toggle=/mnt/etc/skel/.local/state/omarchy/toggles/hypr
+umask 022
+mkdir -p "$toggle"
+printf '%s\n' 'hl.config({ xwayland = { force_zero_scaling = false } })' > "$toggle/zzz-launchpad.lua"
+sync -f /mnt
+awk '{print $1, $2}' /mnt/etc/ssh/ssh_host_ed25519_key.pub

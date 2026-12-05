@@ -27,6 +27,8 @@ pub enum MachineConnection {
         workspace: Option<String>,
         user: String,
         port: u16,
+        #[serde(default)]
+        unattended: bool,
     },
 }
 
@@ -45,6 +47,7 @@ impl Machine {
                     workspace: None,
                     user: user.clone(),
                     port: *port,
+                    unattended: false,
                 },
             },
         }
@@ -221,6 +224,7 @@ pub fn create_vm(
             workspace: Some(workspace),
             user: String::new(),
             port,
+            unattended: true,
         },
     })
 }

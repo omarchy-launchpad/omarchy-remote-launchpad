@@ -1,0 +1,42 @@
+#!/bin/bash
+# Entry point of Omarchy's owner service on a Launchpad-seeded factory disk.
+set -euo pipefail
+program=/usr/bin/omarchy-provision-owner
+[[ $(tail -n 1 "$program") == main ]]
+source <(sed '$d' "$program")
+seed=$PROVISIONING_DIR/launchpad
+username=$(<"$seed/owner")
+timezone=${OMARCHY_FORM_TIMEZONE_DEFAULT:-UTC}
+hostname=omarchy
+full_name=$username
+email_address=''
+keyboard_label='English (US)'
+# The factory is unencrypted. Omarchy's create_user calls chpasswd once for
+# the owner and once for root. Feed it the precomputed hash and keep root locked.
+if luks_rekey_pending || encrypted_install; then
+    echo 'Launchpad unattended setup requires the unencrypted factory image' >&2
+    exit 1
+fi
+# A future guest program that calls chpasswd by absolute path must never
+# install a predictable password. The pinned program resolves our function.
+password=$(openssl rand -hex 32)
+chpasswd() {
+    local account ignored
+    IFS=: read -r account ignored
+    case "$account" in
+        "$username") printf '%s:%s\n' "$username" "$(<"$seed/password-hash")" ;;
+        root) printf 'root:!\n' ;;
+        *) return 1 ;;
+    esac | command chpasswd --encrypted
+}
+platform_ready
+touch "$LOG_FILE"
+chmod 600 "$LOG_FILE"
+rm -f "$FINALIZE_WARNING_FLAG"
+echo account > "$STATE_FILE"
+run_provisioning >>"$LOG_FILE" 2>&1
+rm -rf "$seed"
+rm -f /etc/systemd/system/omarchy-provision-owner.service.d/90-launchpad.conf
+if [[ -e $FINALIZE_WARNING_FLAG ]]; then
+    echo "Omarchy owner finalization reported errors; see $LOG_FILE" >&2
+fi

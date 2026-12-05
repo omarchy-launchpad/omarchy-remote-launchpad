@@ -18,12 +18,21 @@ else
     echo "Usage: scripts/install-dev-agent [SSH_DESTINATION]" >&2
     exit 1
 fi
-if [[ ! "$host" =~ ^([[:alnum:]_.:-]+@)?[[:alnum:]_.:-]+$ || "$host" == -* || "$host" == @* || "$host" == *@-* ]]; then
+ssh_options=(-T -x -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=8)
+destination=$host
+if [[ "$host" =~ ^vm://([a-zA-Z0-9_][a-zA-Z0-9_.-]*):([0-9]{1,5})$ ]]; then
+    vm_user=${BASH_REMATCH[1]}
+    vm_port=${BASH_REMATCH[2]}
+    ((10#$vm_port > 0 && 10#$vm_port <= 65535)) || { echo "Invalid VM SSH port." >&2; exit 1; }
+    ssh_options+=(-F /dev/null -p "$vm_port" -l "$vm_user" -i "$HOME/.ssh/seams-vm/client"
+        -oIdentitiesOnly=yes -oIdentityAgent=none -oControlPath=none
+        -o "UserKnownHostsFile=\"$HOME/.ssh/seams-vm/known_hosts\"" -oGlobalKnownHostsFile=/dev/null)
+    destination=127.0.0.1
+elif [[ ! "$host" =~ ^([[:alnum:]_.:-]+@)?[[:alnum:]_.:-]+$ || "$host" == -* || "$host" == @* || "$host" == *@-* ]]; then
     echo "Invalid SSH destination." >&2
     exit 1
 fi
-ssh_options=(-T -x -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=8)
-arch=$(/usr/bin/ssh "${ssh_options[@]}" -- "$host" 'uname -m')
+arch=$(/usr/bin/ssh "${ssh_options[@]}" -- "$destination" 'uname -m')
 case "$arch" in
     x86_64) platform=linux/amd64; agent_target=target/linux-agent ;;
     aarch64) platform=linux/arm64; agent_target=target/linux-agent-arm64 ;;
@@ -39,7 +48,7 @@ docker run --rm --platform "$platform" \
     sh -c 'apk add --no-cache musl-dev >/dev/null && cargo build --release --locked -p x11-bridge-agent'
 agent=../x11-bridge/$agent_target/release/x11-bridge-agent
 digest=$(shasum -a 256 "$agent" | awk '{print $1}')
-/usr/bin/ssh "${ssh_options[@]}" -- "$host" "sh -s -- $digest" < <(
+/usr/bin/ssh "${ssh_options[@]}" -- "$destination" "sh -s -- $digest" < <(
     printf '%s\n' 'set -eu' 'expected=$1' \
         'dir="$HOME/.local/bin"' 'mkdir -p "$dir"' \
         'tmp=$(mktemp "$dir/.x11-bridge-agent.XXXXXX")' \

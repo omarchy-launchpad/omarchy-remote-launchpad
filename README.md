@@ -19,6 +19,10 @@ Currently the only supported *client* is OSX with 2 modes of running
 - Remote: A preconfigured SSH enabled Omarchy instance (and sufficient access)
 - Virtual Machine: An Omarchy instance running locally on your Mac
 
+Start Docker Desktop, then choose **Manage Machines → Create VM → Create & Open**. The defaults work without typing anything. Launchpad prepares the disk, starts the Omarchy desktop, installs the bridge agent, and loads your apps without a guest sign-in on first boot.
+
+You can supply a guest password for later sign-ins and `sudo`. If you leave it blank, Launchpad generates one and saves it in the owner-only file `~/Library/Application Support/omarchy-launchpad/VMs/<workspace-id>/shell/guest-password`.
+
 In **Manage Machines**, **Remove** stops the selected VM and deletes its disk files. If that VM was active, it also clears the current selection.
 
 ## On the Horizon

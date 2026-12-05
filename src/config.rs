@@ -11,6 +11,13 @@ pub fn directory() -> PathBuf {
         .join("Library/Application Support/omarchy-launchpad")
 }
 
+pub fn vm_ssh_directory() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("~"))
+        .join(".ssh/seams-vm")
+}
+
 #[derive(Clone, Debug)]
 pub enum Host {
     Ssh(String),
@@ -113,21 +120,21 @@ impl Host {
         let mut cmd = Command::new("/usr/bin/ssh");
         let destination = match self {
             Self::LocalVm { user, port, .. } => {
-                cmd.args([
-                    "-F",
-                    "/dev/null",
-                    "-p",
-                    &port.to_string(),
-                    "-l",
-                    user,
-                    "-i",
-                    "~/.ssh/seams-vm/client",
-                    "-oIdentitiesOnly=yes",
-                    "-oIdentityAgent=none",
-                    "-oUserKnownHostsFile=~/.ssh/seams-vm/known_hosts",
-                    "-oGlobalKnownHostsFile=/dev/null",
-                    "-oControlPath=none",
-                ]);
+                let keys = vm_ssh_directory();
+                cmd.args(["-F", "/dev/null", "-p", &port.to_string(), "-l", user])
+                    .arg("-i")
+                    .arg(keys.join("client"))
+                    .arg("-o")
+                    .arg(format!(
+                        "UserKnownHostsFile={:?}",
+                        keys.join("known_hosts").to_string_lossy()
+                    ))
+                    .args([
+                        "-oIdentitiesOnly=yes",
+                        "-oIdentityAgent=none",
+                        "-oGlobalKnownHostsFile=/dev/null",
+                        "-oControlPath=none",
+                    ]);
                 "127.0.0.1"
             }
             Self::Ssh(host) => host,
@@ -218,7 +225,11 @@ mod tests {
                 .any(|pair| pair == ["-p", "2222", "-l", "guest"])
         );
         assert!(args.contains(&"-oStrictHostKeyChecking=yes"));
-        assert!(args.contains(&"-oUserKnownHostsFile=~/.ssh/seams-vm/known_hosts"));
+        let known_hosts = format!(
+            "UserKnownHostsFile={:?}",
+            vm_ssh_directory().join("known_hosts").to_string_lossy()
+        );
+        assert!(args.windows(2).any(|pair| pair == ["-o", &known_hosts]));
         for invalid in [
             "vm://",
             "vm://:22",

@@ -114,11 +114,18 @@ pub enum NewMachine {
 enum Operation {
     Checking(CatalogueCheck),
     Installing(Instant, Task<()>),
+    PreparingVm(vm_run::PreparedVm),
+    WaitingForDesktop(Receiver<Result<(), String>>),
 }
 
 struct RuntimePreparation {
-    result: Receiver<Result<PathBuf, String>>,
+    state: RuntimeState,
     queued: HashMap<u16, Machine>,
+}
+
+enum RuntimeState {
+    Installing(Receiver<Result<PathBuf, String>>),
+    Ready(PathBuf),
 }
 
 pub struct Machines {
@@ -126,6 +133,8 @@ pub struct Machines {
     rows: Retained<MachineRows>,
     table: Retained<NSTableView>,
     input: Retained<NSTextField>,
+    guest_user: Retained<NSTextField>,
+    guest_password: Retained<NSSecureTextField>,
     hint: Retained<NSTextField>,
     feedback: Retained<NSTextField>,
     add_remote: Retained<NSButton>,
@@ -236,6 +245,18 @@ impl Machines {
         let input = NSTextField::textFieldWithString(&text(""), mtm);
         input.setFrame(rect(20., 87., 244., 24.));
         view.addSubview(&input);
+        let guest_user = NSTextField::textFieldWithString(&text(""), mtm);
+        guest_user.setFrame(rect(20., 53., 244., 24.));
+        guest_user.setPlaceholderString(Some(&text("Guest username")));
+        guest_user.setAccessibilityLabel(Some(&text("Guest username")));
+        view.addSubview(&guest_user);
+        let guest_password = NSSecureTextField::initWithFrame(
+            NSSecureTextField::alloc(mtm),
+            rect(270., 53., 244., 24.),
+        );
+        guest_password.setPlaceholderString(Some(&text("Guest password (optional)")));
+        guest_password.setAccessibilityLabel(Some(&text("Guest password")));
+        view.addSubview(&guest_password);
         let save = button("Save Machine", sel!(saveMachine:), 440., 85., 164.);
         let cancel = button("Cancel", sel!(cancelMachine:), 340., 85., 94.);
         let open_vm = button("Open VM", sel!(startLocalVM:), 270., 85., 96.);
@@ -249,6 +270,8 @@ impl Machines {
             rows,
             table,
             input,
+            guest_user,
+            guest_password,
             hint,
             feedback,
             add_remote,
@@ -305,6 +328,10 @@ impl Machines {
     }
 
     pub fn set_current(&mut self, host: Option<&Host>) {
+        let connected = self
+            .selected()
+            .is_some_and(|machine| host.is_some_and(|host| machine.matches(host)));
+        let feedback = self.feedback.stringValue();
         if let Some(host) = host
             && self.load_error.is_none()
         {
@@ -319,6 +346,10 @@ impl Machines {
         }
         self.rows.ivars().borrow_mut().active = host.cloned();
         self.reload_rows();
+        if connected && feedback.to_string().starts_with("Connected to ") {
+            self.feedback.setStringValue(&feedback);
+            self.feedback.setToolTip(Some(&feedback));
+        }
     }
 
     pub fn load_current(&self) -> Result<Host, String> {
@@ -352,6 +383,7 @@ impl Machines {
     fn selection_changed(&mut self) {
         self.selection = self.table.selectedRow();
         self.editing = None;
+        self.guest_password.setStringValue(&text(""));
         if let Some(Machine {
             connection: MachineConnection::Vm { user, port, .. },
             ..
@@ -365,12 +397,13 @@ impl Machines {
             self.set_input("Guest username", &suggestion);
             if let Some(run) = self.vms.get(&port) {
                 self.message(run.message());
-            } else if self
-                .runtime
-                .as_ref()
-                .is_some_and(|runtime| runtime.queued.contains_key(&port))
+            } else if let Some(runtime) = &self.runtime
+                && runtime.queued.contains_key(&port)
             {
-                self.message("Preparing the Omarchy runtime…");
+                self.message(match runtime.state {
+                    RuntimeState::Installing(_) => "Preparing the Omarchy runtime…",
+                    RuntimeState::Ready(_) => "Waiting for the Omarchy image…",
+                });
             }
         }
         self.update_controls();
@@ -483,6 +516,8 @@ impl Machines {
             NewMachine::Vm => {
                 let data = self.rows.ivars().borrow();
                 self.set_input("VM name", &default_vm_name(&data.saved));
+                self.guest_user.setStringValue(&text(&mac_guest_username()));
+                self.guest_password.setStringValue(&text(""));
             }
         }
         self.message("");
@@ -505,6 +540,26 @@ impl Machines {
         };
         self.input.validateEditing();
         let value = self.input.stringValue().to_string();
+        let credentials = if kind == NewMachine::Vm {
+            self.guest_user.validateEditing();
+            self.guest_password.validateEditing();
+            let user = self.guest_user.stringValue().to_string();
+            if !valid_guest_username(&user) {
+                self.message(
+                    "Enter a Linux guest username starting with a lowercase letter or underscore.",
+                );
+                return;
+            }
+            let mut password = self.guest_password.stringValue().to_string().into_bytes();
+            if password.len() > 256 || password.iter().any(|byte| b"\r\n\0".contains(byte)) {
+                password.fill(0);
+                self.message("Enter a guest password on one line, up to 256 bytes.");
+                return;
+            }
+            Some((user, password))
+        } else {
+            None
+        };
         let mut saved = self.rows.ivars().borrow().saved.clone();
         let machine = match kind {
             NewMachine::Vm => {
@@ -522,82 +577,156 @@ impl Machines {
                 _ => Err("Enter an SSH alias or user@host.".into()),
             },
         };
-        match machine.and_then(|machine| {
-            saved.push(machine);
-            self.store(saved)
+        match machine.and_then(|mut machine| {
+            if let Some((username, _)) = &credentials
+                && let MachineConnection::Vm { user, .. } = &mut machine.connection
+            {
+                user.clone_from(username);
+            }
+            saved.push(machine.clone());
+            self.store(saved)?;
+            Ok(machine)
         }) {
-            Ok(()) => {
+            Ok(machine) => {
                 self.table.reloadData();
                 self.select((self.table.numberOfRows() - 1) as usize);
-                if kind == NewMachine::Vm {
-                    self.open_selected_vm();
+                if let Some((_, password)) = credentials {
+                    self.prepare_new_vm(machine, password);
                 } else {
                     self.message("Machine saved. Click Connect when SSH is ready.");
                 }
             }
-            Err(error) => self.message(&error),
+            Err(error) => {
+                if let Some((_, mut password)) = credentials {
+                    password.fill(0);
+                }
+                self.message(&error);
+            }
+        }
+    }
+
+    fn prepare_new_vm(&mut self, machine: Machine, mut password: Vec<u8>) {
+        if !remote::can_install_agent() {
+            password.fill(0);
+            self.message(
+                "Automatic setup needs the bundled bridge agent or an x11-bridge source checkout.",
+            );
+            return;
+        }
+        let result = machine
+            .vm_storage(&self.vm_data_directory.join("VMs"))
+            .and_then(|workspace| {
+                let workspace = workspace.ok_or("Automatic setup requires a new VM workspace.")?;
+                Ok((workspace, machine.host()?))
+            });
+        match result {
+            Ok((workspace, host)) => {
+                let Host::LocalVm { port, user, .. } = &host else {
+                    unreachable!("automatic setup is only available for VMs");
+                };
+                let provision = vm_run::prepare_vm(
+                    self.vm_data_directory.clone(),
+                    workspace,
+                    machine.name,
+                    user.clone(),
+                    *port,
+                    password,
+                );
+                self.pending = Some((host, Operation::PreparingVm(provision)));
+                self.message("Preparing the Omarchy disk and guest account…");
+                self.update_controls();
+            }
+            Err(error) => {
+                password.fill(0);
+                self.message(&error);
+            }
         }
     }
 
     pub fn open_selected_vm(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
         let Some(machine) = self.selected() else {
             return;
         };
-        let MachineConnection::Vm { port, .. } = machine.connection else {
+        let MachineConnection::Vm {
+            port, unattended, ..
+        } = machine.connection
+        else {
             return;
         };
         if let Some(run) = self.vms.get(&port) {
             self.message(run.message());
             return;
         }
+        if unattended {
+            match machine.vm_storage(&self.vm_data_directory.join("VMs")) {
+                Ok(Some(workspace)) if workspace.join("shell/disk.img").is_file() => {}
+                Ok(Some(_)) => return self.prepare_new_vm(machine, Vec::new()),
+                Ok(None) => return self.message("Automatic setup requires a VM workspace."),
+                Err(error) => return self.message(&error),
+            }
+        }
 
         let preparation = self.runtime.get_or_insert_with(|| RuntimePreparation {
-            result: vm_run::prepare_runtime(self.vm_data_directory.join("Runtime")),
+            state: RuntimeState::Installing(vm_run::prepare_runtime(
+                self.vm_data_directory.join("Runtime"),
+            )),
             queued: HashMap::new(),
         });
+        let message = match preparation.state {
+            RuntimeState::Installing(_) => "Preparing the Omarchy runtime…",
+            RuntimeState::Ready(_) => "Waiting for the Omarchy image…",
+        };
         preparation.queued.insert(port, machine);
-        self.message("Preparing the Omarchy runtime…");
+        self.message(message);
     }
 
     fn poll_runtime(&mut self) {
-        let Some(runtime) = &self.runtime else {
+        let Some(mut runtime) = self.runtime.take() else {
             return;
         };
-        let result = match runtime.result.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Could not prepare the Omarchy runtime.".into()),
-        };
-        let queued = self.runtime.take().expect("polled runtime").queued;
-        let helper = match result {
-            Ok(helper) => helper,
-            Err(error) => {
-                self.message(&error);
-                return;
+        if let RuntimeState::Installing(result) = &runtime.state {
+            match result.try_recv() {
+                Ok(Ok(helper)) => runtime.state = RuntimeState::Ready(helper),
+                Ok(Err(error)) => return self.message(&error),
+                Err(TryRecvError::Empty) => {
+                    self.runtime = Some(runtime);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    return self.message("Could not prepare the Omarchy runtime.");
+                }
             }
+        }
+        let RuntimeState::Ready(helper) = &runtime.state else {
+            unreachable!();
         };
         let selected = self.selected_vm_port();
-        for (port, machine) in queued {
+        runtime.queued.retain(|&port, machine| {
             let result = machine
                 .vm_storage(&self.vm_data_directory.join("VMs"))
-                .and_then(|storage| {
-                    let factory_cache = self.vm_data_directory.join("VMs/shell-factory");
-                    VmRun::start(
-                        &helper,
-                        &machine.name,
-                        storage.as_deref(),
-                        Some(&factory_cache),
-                    )
-                });
+                .and_then(|storage| VmRun::try_start(helper, &machine.name, storage.as_deref()));
             match result {
-                Ok(run) => {
+                Ok(Some(run)) => {
                     if selected == Some(port) {
                         self.message(run.message());
                     }
                     self.vms.insert(port, run);
                 }
+                Ok(None) => {
+                    if selected == Some(port) {
+                        self.message("Waiting for the Omarchy image…");
+                    }
+                    return true;
+                }
                 Err(error) => self.message(&error),
             }
+            false
+        });
+        if !runtime.queued.is_empty() {
+            self.runtime = Some(runtime);
         }
     }
 
@@ -610,14 +739,26 @@ impl Machines {
 
     fn poll_vms(&mut self) {
         let active = self.selected_vm_port();
+        let waiting = match &self.pending {
+            Some((Host::LocalVm { port, .. }, Operation::WaitingForDesktop(_))) => Some(*port),
+            _ => None,
+        };
         let mut message = None;
+        let mut setup_failed = false;
         self.vms.retain(|port, run| {
             let (changed, exited) = run.poll();
-            if changed && active == Some(*port) {
+            if waiting == Some(*port) && exited {
+                setup_failed = true;
+                message = Some(run.message().to_owned());
+            } else if changed && active == Some(*port) && waiting != Some(*port) {
                 message = Some(run.message().to_owned());
             }
             !exited
         });
+        if setup_failed {
+            self.pending = None;
+            self.update_controls();
+        }
         if let Some(message) = message {
             self.message(&message);
         }
@@ -695,6 +836,50 @@ impl Machines {
         let (host, operation) = self.pending.as_ref()?;
         let result = match operation {
             Operation::Checking(check) => check.poll()?,
+            Operation::PreparingVm(receiver) => {
+                let result = match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return None,
+                    Err(TryRecvError::Disconnected) => {
+                        Err("VM preparation stopped unexpectedly.".into())
+                    }
+                };
+                match result.and_then(|(helper, workspace, name)| {
+                    VmRun::try_start(&helper, &name, Some(&workspace))?
+                        .ok_or_else(|| "Could not open the prepared VM disk.".into())
+                }) {
+                    Ok(run) => {
+                        let Host::LocalVm { port, .. } = host else {
+                            unreachable!()
+                        };
+                        self.vms.insert(*port, run);
+                        let host = host.clone();
+                        let desktop = vm_run::wait_for_desktop(host.clone());
+                        self.pending = Some((host, Operation::WaitingForDesktop(desktop)));
+                        self.message("Waiting for the Omarchy desktop…");
+                        return None;
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Operation::WaitingForDesktop(receiver) => {
+                let result = match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return None,
+                    Err(TryRecvError::Disconnected) => {
+                        Err("Could not check the Omarchy desktop.".into())
+                    }
+                };
+                match result.and_then(|()| remote::install_agent(host)) {
+                    Ok(task) => {
+                        self.message("Installing the bridge agent…");
+                        self.pending =
+                            Some((host.clone(), Operation::Installing(Instant::now(), task)));
+                        return None;
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             Operation::Installing(started, task) => {
                 let result = task.poll().or_else(|| {
                     (started.elapsed() >= Duration::from_secs(600))
@@ -710,7 +895,7 @@ impl Machines {
                 }
             }
         };
-        let (host, _) = self.pending.take().expect("polled pending machine");
+        let (host, operation) = self.pending.take().expect("polled pending machine");
         self.update_controls();
         match result.and_then(|count| {
             host.save_to(&self.target_path)
@@ -725,11 +910,13 @@ impl Machines {
                 Some(host)
             }
             Err(error) => {
-                let help = match &host {
-                    Host::LocalVm { .. } => {
+                let help = match (&host, operation) {
+                    (_, Operation::PreparingVm(_)) => " Click Open VM to retry.",
+                    (_, Operation::WaitingForDesktop(_)) => "",
+                    (Host::LocalVm { .. }, _) => {
                         " Check that the VM is running and finish Set up access."
                     }
-                    Host::Ssh(_) => " Check SSH key login and host trust in Terminal.",
+                    (Host::Ssh(_), _) => " Check SSH key login and host trust in Terminal.",
                 };
                 self.message(&format!("{error}{help}"));
                 None
@@ -741,6 +928,7 @@ impl Machines {
         let idle = self.pending.is_none();
         let selected = self.selected();
         let editing = self.editing.is_some();
+        let creating_vm = self.editing == Some(NewMachine::Vm);
         let vm = selected
             .as_ref()
             .is_some_and(|m| matches!(m.connection, MachineConnection::Vm { .. }));
@@ -750,6 +938,11 @@ impl Machines {
         self.create_vm.setEnabled(idle && self.load_error.is_none());
         self.input.setHidden(!editing && !vm);
         self.input.setEnabled(idle);
+        self.guest_user.setHidden(!creating_vm);
+        self.guest_password.setHidden(!creating_vm);
+        self.feedback
+            .setFrame(rect(20., 10., 584., if creating_vm { 39. } else { 63. }));
+        self.table.setEnabled(idle);
         self.save.setHidden(!editing);
         self.save
             .setKeyEquivalent(&text(if editing { "\r" } else { "" }));
@@ -771,12 +964,25 @@ impl Machines {
                 "Enter an SSH alias or user@host. Verify the host key and set up key-based login in Terminal."
             }
             Some(NewMachine::Vm) => {
-                "Name this VM. Launchpad downloads the Omarchy image if needed and starts the guest."
+                "Launchpad uses Docker to set up Omarchy. Leave the password blank to generate one."
             }
             None if vm && !vm_supported() => {
                 "Try Omarchy requires Apple silicon and macOS 15 or newer."
             }
-            None if vm => "Sign in to Omarchy, then choose Set up access on first use.",
+            None if vm && !idle => "Launchpad will connect when the guest desktop is ready.",
+            None if selected.as_ref().is_some_and(|machine| {
+                matches!(
+                    machine.connection,
+                    MachineConnection::Vm {
+                        unattended: true,
+                        ..
+                    }
+                )
+            }) =>
+            {
+                ""
+            }
+            None if vm => "For manual setup, sign in to Omarchy and choose Set up access.",
             None if remote && remote::can_install_agent() => {
                 "Install the bridge agent if needed, then connect to load this machine's apps."
             }
@@ -786,9 +992,9 @@ impl Machines {
             None => "Add an SSH machine or create an Omarchy VM.",
         };
         let mut hint = hint.to_owned();
-        if self.editing == Some(NewMachine::Vm)
-            || matches!(selected.as_ref().map(|machine| &machine.connection),
+        if matches!(selected.as_ref().map(|machine| &machine.connection),
                 Some(MachineConnection::Vm { user, .. }) if vm_supported() && user.is_empty())
+            && !creating_vm
         {
             let username = mac_guest_username();
             if !username.is_empty() {
@@ -821,18 +1027,20 @@ fn default_vm_name(saved: &[Machine]) -> String {
 
 fn mac_guest_username() -> String {
     let username = NSUserName().to_string();
-    let valid_start = username
-        .bytes()
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c == b'_');
-    let valid_chars = username
-        .bytes()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c));
-    if valid_start && valid_chars && username.len() <= 32 && username != "root" {
+    if valid_guest_username(&username) {
         username
     } else {
-        String::new()
+        "omarchy".into()
     }
+}
+
+fn valid_guest_username(username: &str) -> bool {
+    username.len() <= 31
+        && username != "root"
+        && username.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && username
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
 }
 
 fn mac_keyboard_layout() -> Option<String> {

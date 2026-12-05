@@ -1,0 +1,38 @@
+#!/bin/bash
+# Seed a disposable APFS clone of the pinned factory image, before its first boot.
+set -euo pipefail
+umask 077
+fail() { echo "prepare-vm-disk: $*" >&2; exit 1; }
+# Finder-launched apps may inherit only the system executable paths.
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin"
+command -v docker >/dev/null || fail 'install and start Docker Desktop to prepare the guest disk'
+# A remote daemon cannot bind the Mac's private disk clone.
+endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+[[ $endpoint == unix:///* ]] || fail 'select a local Docker Engine context'
+if [[ $# == 1 && $1 == --check ]]; then
+    docker --host "$endpoint" info --format '{{.OSType}}' | grep -qx linux || fail 'start a local Linux Docker Engine to prepare the guest disk'
+    exit 0
+fi
+image=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+[[ $# == 3 ]] || fail 'expected DISK USER CLIENT_PUBLIC_KEY_FILE'
+disk=$1
+owner=$2
+pub=$3
+[[ -f $disk && ! -L $disk && $(stat -f %l "$disk") == 1 ]] || fail 'expected a private regular disk clone'
+[[ $owner =~ ^[a-z_][a-z0-9_-]{0,30}$ && $owner != root ]] || fail 'invalid owner account'
+disk=$(cd "$(dirname "$disk")" && pwd -P)/$(basename "$disk")
+[[ $(basename "$disk") != *.img.zst && ! $(basename "$disk") =~ ^[a-f0-9]{64}\.img$ ]] || fail 'refusing factory cache file'
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+# Only the public key type and payload belong in authorized_keys.
+awk 'NR == 1 && $1 == "ssh-ed25519" && $2 ~ /^[a-zA-Z0-9+\/=]+$/ { print $1, $2; valid=1 } END { exit !(NR == 1 && valid) }' "$pub" > "$temp/authorized_keys" || fail 'expected one Ed25519 public key'
+ssh-keygen -lf "$temp/authorized_keys" >/dev/null || fail 'invalid Ed25519 public key'
+cp "$script_dir/vm-first-boot" "$script_dir/vm-first-boot-seed" "$temp/"
+# Package hash from the signed runtime's factory pacman database.
+pkg=xorg-xdpyinfo-1.4.0-1-aarch64.pkg.tar.xz
+curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 90 --retry 2 "https://arm-mirror.omarchy.org/aarch64/extra/$pkg" -o "$temp/$pkg"
+curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 90 --retry 2 "https://arm-mirror.omarchy.org/aarch64/extra/$pkg.sig" -o "$temp/$pkg.sig"
+(cd "$temp" && echo "a4b3efcf10cb04ca1a9c359c21c9437d6693f17e96fd97e397997dd5ed0483a4  $pkg" | shasum -a 256 -c - >&2)
+docker --host "$endpoint" run --rm -i --privileged --network none --platform linux/arm64 \
+    -v "$disk:/disk" -v "$temp:/input:ro" "$image" bash /input/vm-first-boot-seed "$owner" "$pkg"
