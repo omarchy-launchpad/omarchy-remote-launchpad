@@ -1035,7 +1035,14 @@ impl Machines {
                 .vm_storage(&self.vm_data_directory.join("VMs"))
                 .and_then(|workspace| {
                     let workspace = workspace.ok_or("Missing VM workspace.")?;
-                    VmRun::start(&helper, &machine.name, &workspace, port, &specs)
+                    VmRun::start(
+                        &helper,
+                        &machine.name,
+                        &workspace,
+                        port,
+                        &specs,
+                        &config::vm_shared_folder(),
+                    )
                 });
             match result {
                 Ok(run) => {
@@ -1253,7 +1260,14 @@ impl Machines {
                     .map(vm_specs)
                     .unwrap_or_default();
                 match result.and_then(|(helper, workspace, name)| {
-                    VmRun::start(&helper, &name, &workspace, *port, &specs)
+                    VmRun::start(
+                        &helper,
+                        &name,
+                        &workspace,
+                        *port,
+                        &specs,
+                        &config::vm_shared_folder(),
+                    )
                 }) {
                     Ok(run) => {
                         self.vms.insert(*port, run);
@@ -1446,7 +1460,7 @@ impl Machines {
             .setFrame(rect(28., feedback_y, 464., feedback_height - bar));
         self.progress_y.set(feedback_y + feedback_height - 8.);
         self.swing_progress();
-        self.vm_status.setFrame(rect(28., 214., 464., 48.));
+        self.vm_status.setFrame(rect(28., 194., 464., 68.));
         self.input.setFrame(if editing {
             rect(28., 344., 464., 30.)
         } else {
@@ -1676,6 +1690,8 @@ impl Machines {
         self.vm_status
             .setHidden(!show_details || editing || !vm || self.confirming_removal);
         if let Some(state) = vm_state {
+            // Externally managed VMs start without Launchpad's share.
+            let shared = (state != VmState::External).then(config::vm_shared_folder);
             let state = match state {
                 VmState::External => "Managed externally",
                 VmState::Stopped => "Stopped",
@@ -1693,8 +1709,11 @@ impl Machines {
                 }) => "Automatic setup",
                 _ => "Unverified",
             };
-            self.vm_status
-                .setStringValue(&text(&format!("VM status: {state}\nAccess: {access}")));
+            let mut status = format!("VM status: {state}\nAccess: {access}");
+            if let Some(shared) = shared {
+                status.push_str(&format!("\nShared folder: {}", shared.display()));
+            }
+            self.vm_status.setStringValue(&text(&status));
         }
         self.progress.setHidden(!busy);
 

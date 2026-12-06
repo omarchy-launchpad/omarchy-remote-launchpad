@@ -192,7 +192,11 @@ impl VmRun {
         storage: &Path,
         port: u16,
         specs: &VmSpecs,
+        shared_folder: &Path,
     ) -> Result<Self, String> {
+        // The runtime refuses a missing folder, so create it on first start.
+        fs::create_dir_all(shared_folder)
+            .map_err(|error| format!("Could not create the shared folder. {error}"))?;
         let scripts = helper
             .parent()
             .expect("runtime helper has a parent")
@@ -209,6 +213,7 @@ impl VmRun {
             .env("OMARCHY_QEMU_GPU_PORT_FORWARDS", format!("tcp:{port}:22"))
             .env("OMARCHY_QEMU_GPU_IMMERSIVE", "0")
             .env("OMARCHY_QEMU_GPU_BRIDGES", "clipboard battery timezone")
+            .env("OMARCHY_QEMU_GPU_SHARED_FOLDER", shared_folder)
             .envs(specs.environment())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -378,6 +383,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd -P)
 [[ $script_dir == */Resources/scripts ]]
 [[ $OMARCHY_PRODUCT_NAME == Development ]]
 [[ $OMARCHY_QEMU_GPU_PORT_FORWARDS == tcp:32222:22 ]]
+[[ -d $OMARCHY_QEMU_GPU_SHARED_FOLDER && $OMARCHY_QEMU_GPU_SHARED_FOLDER == */Shared ]]
 args=(
   -device "virtio-gpu-gl-pci,id=omarchy-gpu,max_outputs=1"
   -display "cocoa,gl=on,show-cursor=on,zoom-to-fit=on,full-screen=$full_screen,full-grab=on,immersive=$immersive,swap-opt-cmd=off"
@@ -399,6 +405,7 @@ while :; do sleep 0.1; done
             &workspace,
             32222,
             &VmSpecs::default(),
+            &root.join("Shared"),
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

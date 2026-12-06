@@ -18,6 +18,11 @@ pub fn vm_ssh_directory() -> PathBuf {
         .join(".ssh/seams-vm")
 }
 
+/// The one Mac folder every local VM mounts. The guest links it to ~/Omarchy Shared.
+pub fn vm_shared_folder() -> PathBuf {
+    PathBuf::from(env::var_os("HOME").expect("HOME must exist")).join("Omarchy Shared")
+}
+
 #[derive(Clone, Debug)]
 pub enum Host {
     Ssh(String),
