@@ -2,7 +2,7 @@
 use crate::{
     config::{self, Host},
     launcher::{GREEN, MUTED, PANEL, SELECTION, TEXT, color, mono, panel, rect},
-    machine_store::{self, Machine, MachineConnection},
+    machine_store::{self, HostSpecs, Machine, MachineConnection, VmSpecs},
     remote::{self, App, Task},
     vm_run::{self, VmRun},
 };
@@ -17,7 +17,7 @@ use objc2_foundation::{
     MainThreadMarker, NSIndexSet, NSObject, NSObjectProtocol, NSString, NSUserName,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::OsStr,
     fs, io,
@@ -26,6 +26,8 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
+
+const PILL: f64 = 96.;
 
 pub struct CatalogueCheck(Instant, Task<Vec<App>>);
 
@@ -167,14 +169,20 @@ pub struct Machines {
     table: Retained<NSTableView>,
     scroll: Retained<NSScrollView>,
     subtitle: Retained<NSTextField>,
-    field_labels: [Retained<NSTextField>; 3],
+    field_labels: [Retained<NSTextField>; 4],
     input: Retained<NSTextField>,
     guest_user: Retained<NSTextField>,
     guest_password: Retained<NSSecureTextField>,
+    // CPUs, memory GiB and disk GiB for a new VM, with the value under each slider.
+    specs: [Retained<NSSlider>; 3],
+    spec_values: [Retained<NSTextField>; 3],
     hint: Retained<NSTextField>,
     feedback: Retained<NSTextField>,
     vm_status: Retained<NSTextField>,
-    progress: Retained<NSProgressIndicator>,
+    progress: Retained<NSBox>,
+    // Bottom edge of the strip the progress pill swings along.
+    progress_y: Cell<f64>,
+    progress_started: Instant,
     add_remote: Retained<NSButton>,
     create_vm: Retained<NSButton>,
     save: Retained<NSButton>,
@@ -326,7 +334,32 @@ impl Machines {
         guest_password.setFont(Some(&mono(13.)));
         guest_password.setTextColor(Some(&color(TEXT)));
         guest_password.setAccessibilityLabel(Some(&text("Guest password")));
+        guest_password.setToolTip(Some(&text(
+            "Use your guest password when installing apps. Leave it blank to generate one.",
+        )));
         view.addSubview(&guest_password);
+        let specs = ["CPUs", "Memory GiB", "Disk GiB"].map(|name| {
+            let slider = unsafe {
+                NSSlider::sliderWithValue_minValue_maxValue_target_action(
+                    1.,
+                    0.,
+                    1.,
+                    Some(target),
+                    Some(sel!(vmSpecsChanged:)),
+                    mtm,
+                )
+            };
+            slider.setAccessibilityLabel(Some(&text(name)));
+            view.addSubview(&slider);
+            slider
+        });
+        let spec_values = [(); 3].map(|_| {
+            let value = NSTextField::labelWithString(&text(""), mtm);
+            value.setFont(Some(&mono(11.)));
+            value.setTextColor(Some(&color(TEXT)));
+            view.addSubview(&value);
+            value
+        });
         let save = button("Save Machine", sel!(saveMachine:), 440., 85., 164.);
         let cancel = button("Cancel", sel!(cancelRemoveMachine:), 340., 85., 94.);
         let open_vm = button("Start VM", sel!(startLocalVM:), 270., 85., 96.);
@@ -341,12 +374,12 @@ impl Machines {
         feedback.setFont(Some(&mono(11.)));
         let vm_status = label(0., 40.);
         vm_status.setTextColor(Some(&color(TEXT)));
-        let progress = NSProgressIndicator::initWithFrame(
-            NSProgressIndicator::alloc(mtm),
-            rect(28., 68., 16., 16.),
-        );
-        progress.setStyle(NSProgressIndicatorStyle::Spinning);
-        progress.setIndeterminate(true);
+        let progress = NSBox::initWithFrame(NSBox::alloc(mtm), rect(28., 68., PILL, 4.));
+        progress.setBoxType(NSBoxType::Custom);
+        progress.setTitlePosition(NSTitlePosition::NoTitle);
+        progress.setBorderWidth(0.);
+        progress.setCornerRadius(2.);
+        progress.setFillColor(&color(GREEN));
         progress.setHidden(true);
         progress.setAccessibilityLabel(Some(&text("Machine operation in progress")));
         view.addSubview(&progress);
@@ -381,10 +414,14 @@ impl Machines {
             input,
             guest_user,
             guest_password,
+            specs,
+            spec_values,
             hint,
             feedback,
             vm_status,
             progress,
+            progress_y: Cell::new(68.),
+            progress_started: Instant::now(),
             add_remote,
             create_vm,
             save,
@@ -714,6 +751,14 @@ impl Machines {
                 self.set_input("VM name", &default_vm_name(&data.saved));
                 self.guest_user.setStringValue(&text(&mac_guest_username()));
                 self.guest_password.setStringValue(&text(""));
+                let host = HostSpecs::detect(&self.vm_data_directory.join("VMs"));
+                for (slider, (min, auto, max)) in self.specs.iter().zip(host.ranges()) {
+                    slider.setMinValue(min.into());
+                    slider.setMaxValue(max.into());
+                    slider.setDoubleValue(auto.into());
+                    slider.setToolTip(Some(&text(&format!("Suggested for this Mac: {auto}"))));
+                }
+                self.show_spec_values();
             }
         }
         self.message("");
@@ -776,6 +821,22 @@ impl Machines {
         }
     }
 
+    fn spec_numbers(&self) -> [u32; 3] {
+        self.specs.each_ref().map(|slider| slider.doubleValue().round() as u32)
+    }
+
+    pub fn show_spec_values(&self) {
+        let [cpus, memory, disk] = self.spec_numbers();
+        let labels = [
+            format!("{cpus} CPUs"),
+            format!("{memory} GiB memory"),
+            format!("{disk} GiB disk"),
+        ];
+        for (value, label) in self.spec_values.iter().zip(labels) {
+            value.setStringValue(&text(&label));
+        }
+    }
+
     pub fn save_new(&mut self) {
         let Some(kind) = self.editing else {
             return;
@@ -786,6 +847,12 @@ impl Machines {
             self.guest_user.validateEditing();
             self.guest_password.validateEditing();
             let user = self.guest_user.stringValue().to_string();
+            let [cpus, memory_gib, disk_gib] = self.spec_numbers().map(Some);
+            let specs = VmSpecs {
+                cpus,
+                memory_gib,
+                disk_gib,
+            };
             if !valid_guest_username(&user) {
                 self.message(
                     "Enter a Linux guest username starting with a lowercase letter or underscore.",
@@ -798,14 +865,15 @@ impl Machines {
                 self.message("Enter a guest password on one line, up to 256 bytes.");
                 return;
             }
-            Some((user, password))
+            Some((user, password, specs))
         } else {
             None
         };
         let mut saved = self.rows.ivars().borrow().saved.clone();
         let machine = match kind {
             NewMachine::Vm => {
-                machine_store::create_vm(&value, &saved, |port| self.vms.contains_key(&port))
+                let specs = credentials.as_ref().map_or_else(VmSpecs::default, |c| c.2);
+                machine_store::create_vm(&value, specs, &saved, |port| self.vms.contains_key(&port))
             }
             NewMachine::Remote => match Host::parse(&value) {
                 Ok(host @ Host::Ssh(_)) => {
@@ -820,7 +888,7 @@ impl Machines {
             },
         };
         match machine.and_then(|mut machine| {
-            if let Some((username, _)) = &credentials
+            if let Some((username, ..)) = &credentials
                 && let MachineConnection::Vm { user, .. } = &mut machine.connection
             {
                 user.clone_from(username);
@@ -832,14 +900,14 @@ impl Machines {
             Ok(machine) => {
                 self.table.reloadData();
                 self.select((self.table.numberOfRows() - 1) as usize);
-                if let Some((_, password)) = credentials {
+                if let Some((_, password, _)) = credentials {
                     self.prepare_new_vm(machine, password);
                 } else {
                     self.message("Machine saved. Click Connect when SSH is ready.");
                 }
             }
             Err(error) => {
-                if let Some((_, mut password)) = credentials {
+                if let Some((_, mut password, _)) = credentials {
                     password.fill(0);
                 }
                 self.message(&error);
@@ -960,11 +1028,12 @@ impl Machines {
         };
         let selected = self.selected_vm_port();
         for (port, machine) in runtime.queued {
+            let specs = vm_specs(&machine);
             let result = machine
                 .vm_storage(&self.vm_data_directory.join("VMs"))
                 .and_then(|workspace| {
                     let workspace = workspace.ok_or("Missing VM workspace.")?;
-                    VmRun::start(&helper, &machine.name, &workspace, port)
+                    VmRun::start(&helper, &machine.name, &workspace, port, &specs)
                 });
             match result {
                 Ok(run) => {
@@ -1153,6 +1222,9 @@ impl Machines {
         if self.table.selectedRow() != self.selection {
             self.selection_changed();
         }
+        if !self.progress.isHidden() {
+            self.swing_progress();
+        }
         self.poll_runtime();
         if !self.vms.is_empty() {
             self.poll_vms();
@@ -1160,8 +1232,11 @@ impl Machines {
         let (host, operation) = self.pending.as_ref()?;
         let result = match operation {
             Operation::Checking(check) => check.poll()?,
-            Operation::PreparingVm(receiver) => {
-                let result = match receiver.try_recv() {
+            Operation::PreparingVm(provision) => {
+                if let Some(line) = provision.progress.try_iter().last() {
+                    self.message(&line);
+                }
+                let result = match provision.result.try_recv() {
                     Ok(result) => result,
                     Err(TryRecvError::Empty) => return None,
                     Err(TryRecvError::Disconnected) => {
@@ -1171,8 +1246,12 @@ impl Machines {
                 let Host::LocalVm { port, .. } = host else {
                     unreachable!()
                 };
+                let specs = (self.rows.ivars().borrow().saved.iter())
+                    .find(|machine| machine.matches(host))
+                    .map(vm_specs)
+                    .unwrap_or_default();
                 match result.and_then(|(helper, workspace, name)| {
-                    VmRun::start(&helper, &name, &workspace, *port)
+                    VmRun::start(&helper, &name, &workspace, *port, &specs)
                 }) {
                     Ok(run) => {
                         self.vms.insert(*port, run);
@@ -1348,7 +1427,6 @@ impl Machines {
         self.create_vm.setContentTintColor(tint.as_deref());
         self.create_vm.setAlignment(NSTextAlignment::Center);
         self.scroll.setHidden(detail || empty);
-        let feedback_x = if busy { 52. } else { 28. };
         let (feedback_y, feedback_height) = if self.confirming_removal {
             (198., 64.)
         } else if empty {
@@ -1360,17 +1438,15 @@ impl Machines {
         } else {
             (68., 32.)
         };
-        self.feedback.setFrame(rect(
-            feedback_x,
-            feedback_y,
-            492. - feedback_x,
-            feedback_height,
-        ));
-        self.progress
-            .setFrame(rect(28., feedback_y + feedback_height - 17., 16., 16.));
+        // The bar sweeps along the top line and the log text sits under it.
+        let bar = if busy { 14. } else { 0. };
+        self.feedback
+            .setFrame(rect(28., feedback_y, 464., feedback_height - bar));
+        self.progress_y.set(feedback_y + feedback_height - 8.);
+        self.swing_progress();
         self.vm_status.setFrame(rect(28., 214., 464., 48.));
         self.input.setFrame(if editing {
-            rect(28., 330., 464., 30.)
+            rect(28., 344., 464., 30.)
         } else {
             rect(
                 28.,
@@ -1379,8 +1455,13 @@ impl Machines {
                 30.,
             )
         });
-        self.guest_user.setFrame(rect(28., 258., 464., 30.));
-        self.guest_password.setFrame(rect(28., 186., 464., 30.));
+        self.guest_user.setFrame(rect(28., 280., 464., 30.));
+        self.guest_password.setFrame(rect(28., 216., 464., 30.));
+        for (index, (slider, value)) in self.specs.iter().zip(&self.spec_values).enumerate() {
+            let x = 28. + index as f64 * 160.;
+            slider.setFrame(rect(x, 156., 144., 24.));
+            value.setFrame(rect(x, 134., 144., 18.));
+        }
         for field in [&*self.input, &*self.guest_user, &*self.guest_password] {
             field.setDrawsBackground(true);
             field.setBackgroundColor(Some(&color(SELECTION)));
@@ -1397,10 +1478,11 @@ impl Machines {
             },
             "GUEST USERNAME",
             "PASSWORD · OPTIONAL",
+            "CPUS · MEMORY · DISK",
         ];
         for (index, label) in self.field_labels.iter().enumerate() {
             let y = if editing {
-                366. - index as f64 * 72.
+                380. - index as f64 * 64.
             } else {
                 194.
             };
@@ -1414,7 +1496,7 @@ impl Machines {
             });
         }
         self.hint.setFrame(if creating_vm {
-            rect(28., 144., 464., 32.)
+            rect(28., 92., 270., 46.)
         } else if editing {
             rect(28., 274., 464., 40.)
         } else if vm {
@@ -1453,6 +1535,14 @@ impl Machines {
         self.connect.setContentTintColor(Some(&color(GREEN)));
         self.save
             .setFrame(rect(310., if creating_vm { 96. } else { 206. }, 182., 34.));
+    }
+
+    /// Ease the green pill back and forth across the status line.
+    fn swing_progress(&self) {
+        let phase = self.progress_started.elapsed().as_secs_f64() * std::f64::consts::PI / 0.9;
+        let x = 28. + (464. - PILL) * (0.5 - 0.5 * phase.cos());
+        self.progress
+            .setFrame(rect(x, self.progress_y.get(), PILL, 4.));
     }
 
     fn update_controls(&self) {
@@ -1518,6 +1608,13 @@ impl Machines {
         self.input.setEnabled(usable);
         self.guest_user.setHidden(!show_details || !creating_vm);
         self.guest_password.setHidden(!show_details || !creating_vm);
+        for slider in &self.specs {
+            slider.setHidden(!show_details || !creating_vm);
+            slider.setEnabled(idle);
+        }
+        for value in &self.spec_values {
+            value.setHidden(!show_details || !creating_vm);
+        }
         self.table.setEnabled(idle && !editing);
         self.save.setHidden(!show_details || !editing);
         self.save
@@ -1597,25 +1694,14 @@ impl Machines {
             self.vm_status
                 .setStringValue(&text(&format!("VM status: {state}\nAccess: {access}")));
         }
-        if busy != !self.progress.isHidden() {
-            self.progress.setHidden(!busy);
-            // The indicator does not use its sender.
-            unsafe {
-                if busy {
-                    self.progress.startAnimation(None);
-                } else {
-                    self.progress.stopAnimation(None);
-                }
-            }
-        }
+        self.progress.setHidden(!busy);
 
         let hint = match self.editing {
             Some(NewMachine::Remote) => {
                 "Enter an SSH alias or user@host. Verify the host key and set up key-based login in Terminal."
             }
-            Some(NewMachine::Vm) => {
-                "Use your guest password when installing apps. Leave it blank to generate one."
-            }
+            // The password field carries this as a tooltip.
+            Some(NewMachine::Vm) => "",
             None if start_primary && !vm_supported() => {
                 "Starting a local VM requires Apple silicon and macOS 15 or newer."
             }
@@ -1664,6 +1750,13 @@ impl Machines {
                 "Save Machine"
             }));
         self.window.recalculateKeyViewLoop();
+    }
+}
+
+fn vm_specs(machine: &Machine) -> VmSpecs {
+    match machine.connection {
+        MachineConnection::Vm { specs, .. } => specs,
+        MachineConnection::Remote { .. } => VmSpecs::default(),
     }
 }
 

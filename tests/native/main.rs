@@ -98,7 +98,9 @@ mod ui {
             std::env::temp_dir().join(format!("launchpad-appkit-{}", remote::token().unwrap()));
         let target_path = root.join("launchpad.local");
         let machine_path = target_path.with_extension("machines.json");
-        let mut vm = crate::machine_store::create_vm("Saved VM", &[], |_| false).unwrap();
+        let mut vm =
+            crate::machine_store::create_vm("Saved VM", Default::default(), &[], |_| false)
+                .unwrap();
         let ssh = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         if let crate::machine_store::MachineConnection::Vm { port, user, .. } = &mut vm.connection {
             *port = ssh.local_addr().unwrap().port();
@@ -258,7 +260,10 @@ while :; do sleep 0.1; done
             unsafe { start.performClick(None) };
             let progress = subviews
                 .iter()
-                .find_map(|view| view.downcast::<NSProgressIndicator>().ok())
+                .find(|view| {
+                    view.accessibilityLabel()
+                        .is_some_and(|label| label.to_string() == "Machine operation in progress")
+                })
                 .unwrap();
             assert!(!progress.isHidden());
             assert!(has_visible_text("VM status: Starting"));

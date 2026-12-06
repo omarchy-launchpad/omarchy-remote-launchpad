@@ -337,6 +337,8 @@ define_class!(
         fn add_remote(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.begin_add(NewMachine::Remote)); }
         #[unsafe(method(createLocalVM:))]
         fn create_vm(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.begin_add(NewMachine::Vm)); }
+        #[unsafe(method(vmSpecsChanged:))]
+        fn vm_specs_changed(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.show_spec_values()); }
         #[unsafe(method(saveMachine:))]
         fn save_machine(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.save_new()); }
         #[unsafe(method(cancelRemoveMachine:))]

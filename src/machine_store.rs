@@ -30,7 +30,84 @@ pub enum MachineConnection {
         port: u16,
         #[serde(default)]
         unattended: bool,
+        #[serde(default)]
+        specs: VmSpecs,
     },
+}
+
+/// Guest resources passed to the runtime on every start. Unset values use its defaults.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct VmSpecs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_gib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_gib: Option<u32>,
+}
+
+impl VmSpecs {
+    pub fn environment(&self) -> impl Iterator<Item = (&'static str, String)> {
+        [
+            ("OMARCHY_QEMU_GPU_CPUS", self.cpus),
+            (
+                "OMARCHY_QEMU_GPU_MEMORY_MIB",
+                self.memory_gib.map(|gib| gib * 1024),
+            ),
+            ("OMARCHY_QEMU_GPU_DISK_GIB", self.disk_gib),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value?.to_string())))
+    }
+}
+
+/// What this Mac can give a VM. The runtime re-checks memory when it starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostSpecs {
+    pub cpus: u32,
+    pub memory_gib: u32,
+    pub free_disk_gib: u32,
+}
+
+impl HostSpecs {
+    pub fn detect(vm_root: &Path) -> Self {
+        let memory = objc2_foundation::NSProcessInfo::processInfo().physicalMemory();
+        // shortcut: parses `df`, swap for statvfs if libc ever becomes a dependency.
+        let free_kib = vm_root
+            .ancestors()
+            .find(|path| path.exists())
+            .and_then(|path| {
+                std::process::Command::new("/bin/df")
+                    .arg("-Pk")
+                    .arg(path)
+                    .output()
+                    .ok()
+            })
+            .and_then(|out| {
+                let out = String::from_utf8(out.stdout).ok()?;
+                out.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok()
+            })
+            .unwrap_or(256 << 20);
+        Self {
+            cpus: std::thread::available_parallelism().map_or(4, |n| n.get() as u32),
+            memory_gib: (memory >> 30) as u32,
+            free_disk_gib: (free_kib >> 20) as u32,
+        }
+    }
+
+    /// (min, suggested, max) for CPUs, memory GiB and disk GiB.
+    pub fn ranges(&self) -> [(u32, u32, u32); 3] {
+        let range = |min: u32, max: u32, auto: u32| {
+            let max = max.max(min);
+            (min, auto.clamp(min, max), max)
+        };
+        [
+            range(4.min(self.cpus), self.cpus, self.cpus / 2),
+            // Leave 4 GiB for macOS.
+            range(2, self.memory_gib.saturating_sub(4), (self.memory_gib / 2).min(16)),
+            range(32, self.free_disk_gib.min(8192), (self.free_disk_gib / 2).min(128)),
+        ]
+    }
 }
 
 impl Machine {
@@ -49,6 +126,7 @@ impl Machine {
                     user: user.clone(),
                     port: *port,
                     unattended: false,
+                    specs: VmSpecs::default(),
                 },
             },
         }
@@ -215,6 +293,7 @@ pub fn vm_host(user: &str, port: u16) -> Result<Host, String> {
 
 pub fn create_vm(
     name: &str,
+    specs: VmSpecs,
     saved: &[Machine],
     port_in_use: impl Fn(u16) -> bool,
 ) -> Result<Machine, String> {
@@ -237,6 +316,7 @@ pub fn create_vm(
             user: String::new(),
             port,
             unattended: true,
+            specs,
         },
     })
 }
@@ -268,8 +348,8 @@ mod tests {
         let first = Host::parse("studio").unwrap();
         let second = Host::parse("user@backup").unwrap();
         let mut saved = vec![Machine::from_host(&first), Machine::from_host(&second)];
-        saved.push(create_vm("Development", &saved, |_| false).unwrap());
-        saved.push(create_vm("Testing", &saved, |_| false).unwrap());
+        saved.push(create_vm("Development", VmSpecs::default(), &saved, |_| false).unwrap());
+        saved.push(create_vm("Testing", VmSpecs::default(), &saved, |_| false).unwrap());
 
         let store = root.join("machines.json");
         save(&store, &saved).unwrap();
@@ -325,5 +405,31 @@ mod tests {
         assert!(saved[3].vm_storage(&vm_root).unwrap().unwrap().exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn host_specs_suggest_half_the_mac_within_limits() {
+        let mac = HostSpecs { cpus: 10, memory_gib: 16, free_disk_gib: 500 };
+        assert_eq!(mac.ranges(), [(4, 5, 10), (2, 8, 12), (32, 128, 500)]);
+        let small = HostSpecs { cpus: 8, memory_gib: 4, free_disk_gib: 20 };
+        assert_eq!(small.ranges(), [(4, 4, 8), (2, 2, 2), (32, 32, 32)]);
+        let specs = VmSpecs { cpus: Some(4), memory_gib: Some(6), disk_gib: Some(128) };
+        let env: Vec<_> = specs.environment().collect();
+        assert_eq!(
+            env,
+            [
+                ("OMARCHY_QEMU_GPU_CPUS", "4".into()),
+                ("OMARCHY_QEMU_GPU_MEMORY_MIB", "6144".into()),
+                ("OMARCHY_QEMU_GPU_DISK_GIB", "128".into()),
+            ]
+        );
+        // Older saved VMs have no specs key.
+        let machine: Machine = serde_json::from_str(
+            r#"{"name":"Old","kind":"vm","workspace":null,"user":"","port":2222}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(machine.connection, MachineConnection::Vm { specs, .. } if specs == VmSpecs::default())
+        );
     }
 }

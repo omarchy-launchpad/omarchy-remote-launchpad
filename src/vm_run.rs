@@ -1,4 +1,5 @@
 //! Lifecycle of a headless Try Omarchy guest.
+use crate::machine_store::VmSpecs;
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
@@ -185,7 +186,13 @@ pub struct VmRun {
 }
 
 impl VmRun {
-    pub fn start(helper: &Path, name: &str, storage: &Path, port: u16) -> Result<Self, String> {
+    pub fn start(
+        helper: &Path,
+        name: &str,
+        storage: &Path,
+        port: u16,
+        specs: &VmSpecs,
+    ) -> Result<Self, String> {
         let scripts = helper
             .parent()
             .expect("runtime helper has a parent")
@@ -202,6 +209,7 @@ impl VmRun {
             .env("OMARCHY_QEMU_GPU_PORT_FORWARDS", format!("tcp:{port}:22"))
             .env("OMARCHY_QEMU_GPU_IMMERSIVE", "0")
             .env("OMARCHY_QEMU_GPU_BRIDGES", "clipboard battery timezone")
+            .envs(specs.environment())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -385,7 +393,14 @@ while :; do sleep 0.1; done
 
         let workspace = root.join("Development guest");
         fs::create_dir(&workspace).unwrap();
-        let mut run = VmRun::start(&helper, "Development", &workspace, 32222).unwrap();
+        let mut run = VmRun::start(
+            &helper,
+            "Development",
+            &workspace,
+            32222,
+            &VmSpecs::default(),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while run.message() != "VM started." {
             let (_, exited) = run.poll();
