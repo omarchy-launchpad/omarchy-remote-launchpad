@@ -6,6 +6,7 @@ use crate::{
     machines::{Machines, NewMachine},
     remote::{self, Connection, Reachability},
     unlock::LockPrompt,
+    viewer_app::open_vm_terminal,
 };
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send,
@@ -18,7 +19,7 @@ use objc2_foundation::{
     MainThreadMarker, NSDistributedNotificationCenter, NSNotificationSuspensionBehavior, NSObject,
     NSObjectProtocol, NSSize, NSString, NSTimer,
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, process::Command};
 
 fn text(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
@@ -237,17 +238,28 @@ impl Controller {
 
     fn tick(&mut self, mtm: MainThreadMarker) {
         if let Some(host) = self.machines.tick() {
+            let vm = matches!(host, Host::LocalVm { .. });
             self.configure(Ok(host));
+            if vm {
+                self.machines.dismiss();
+                self.show_launchpad_after_prompt = true;
+            }
         }
         if let Some(host) = &self.launcher.host {
             let previous = self.reachability.state();
             let connection = self.reachability.tick(host);
             if connection != previous {
                 self.status_menu.update(Some(host), connection);
+                self.launcher
+                    .set_install_available(connection == Connection::Online);
                 match connection {
                     Connection::Online => self.launcher.load_apps(),
                     Connection::Offline => {
-                        self.show_launchpad_after_prompt = false;
+                        // Keep a VM's post-connect launchpad request until it
+                        // comes online; a reachability probe can race the setup.
+                        if !matches!(host, Host::LocalVm { .. }) {
+                            self.show_launchpad_after_prompt = false;
+                        }
                         self.lock_prompt.dismiss();
                         self.launcher.clear_apps("Omarchy is offline.");
                         self.launcher.window.orderOut(None);
@@ -315,24 +327,32 @@ define_class!(
         }
         #[unsafe(method(manageMachines:))]
         fn manage_machines(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.present()); }
+        #[unsafe(method(showMachineDetails:))]
+        fn show_machine_details(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.show_details()); }
+        #[unsafe(method(showSelectedMachineDetails:))]
+        fn show_selected_machine_details(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.show_selected_details()); }
+        #[unsafe(method(backToMachines:))]
+        fn back_to_machines(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.show_list()); }
         #[unsafe(method(addRemoteMachine:))]
         fn add_remote(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.begin_add(NewMachine::Remote)); }
         #[unsafe(method(createLocalVM:))]
         fn create_vm(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.begin_add(NewMachine::Vm)); }
         #[unsafe(method(saveMachine:))]
         fn save_machine(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.save_new()); }
-        #[unsafe(method(cancelMachine:))]
-        fn cancel_machine(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.cancel_add()); }
+        #[unsafe(method(cancelRemoveMachine:))]
+        fn cancel_remove_machine(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.cancel_remove()); }
         #[unsafe(method(removeMachine:))]
         fn remove_machine(&self, _: Option<&AnyObject>) {
             self.with(|c| {
-                if c.machines.remove_selected() {
+                if c.machines.request_remove() {
                     c.lock_prompt.dismiss();
                     c.show_launchpad_after_prompt = false;
                     c.configure(Err("No machine selected.".into()));
                 }
             });
         }
+        #[unsafe(method(connectClickedMachine:))]
+        fn connect_clicked_machine(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.connect_clicked()); }
         #[unsafe(method(connectMachine:))]
         fn connect_machine(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.connect(false)); }
         #[unsafe(method(installRemoteAgent:))]
@@ -344,6 +364,10 @@ define_class!(
         #[unsafe(method(refresh:))]
         fn refresh(&self, _: Option<&AnyObject>) {
             self.with(|c| c.configure(c.machines.load_current()));
+        }
+        #[unsafe(method(installApps:))]
+        fn install_apps(&self, _: Option<&AnyObject>) {
+            self.prompt_install_apps();
         }
         #[unsafe(method(unlockOmarchy:))]
         fn unlock_omarchy(&self, _: Option<&AnyObject>) {
@@ -380,6 +404,62 @@ define_class!(
 );
 
 impl Delegate {
+    fn prompt_install_apps(&self) {
+        let (host, password_file) = {
+            let controller = self.ivars().borrow();
+            let Some(controller) = controller.as_ref() else {
+                return;
+            };
+            let Some(host @ Host::LocalVm { .. }) = &controller.launcher.host else {
+                return;
+            };
+            if controller.reachability.state() != Connection::Online {
+                return;
+            }
+            (host.clone(), controller.machines.guest_password_file(host))
+        };
+
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&text("Install apps in Omarchy"));
+        alert.setInformativeText(&text(concat!(
+            "In Omarchy Terminal, run omarchy pkg add followed by the package name. ",
+            "If prompted, enter your guest password.\n\n",
+            "Then return to Launchpad and click Refresh to find the new app. ",
+            "Apps with a desktop launcher appear in Launchpad."
+        )));
+        alert.addButtonWithTitle(&text("Open Omarchy Terminal"));
+        alert
+            .addButtonWithTitle(&text("Cancel"))
+            .setKeyEquivalent(&text("\u{1b}"));
+        if password_file.is_some() {
+            alert.addButtonWithTitle(&text("Show guest password file"));
+        }
+        let response = alert.runModal();
+        if response == NSAlertThirdButtonReturn
+            && let Some(path) = password_file
+        {
+            let result = Command::new("/usr/bin/open").arg("-R").arg(path).status();
+            if !matches!(result, Ok(status) if status.success()) {
+                self.with(|controller| {
+                    controller
+                        .launcher
+                        .error("Could not show the guest password file in Finder.");
+                });
+            }
+            return;
+        }
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        let result = open_vm_terminal(&host);
+        self.with(|controller| match result {
+            Ok(()) => controller
+                .launcher
+                .set_status("After installing, click Refresh to find the new app."),
+            Err(error) => controller.launcher.error(&error.to_string()),
+        });
+    }
+
     fn with(&self, f: impl FnOnce(&mut Controller)) {
         if let Some(c) = self.ivars().borrow_mut().as_mut() {
             f(c);

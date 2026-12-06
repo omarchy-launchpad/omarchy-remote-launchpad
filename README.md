@@ -19,7 +19,11 @@ Currently the only supported *client* is OSX with 2 modes of running
 - Remote: A preconfigured SSH enabled Omarchy instance (and sufficient access)
 - Virtual Machine: An Omarchy instance running locally on your Mac
 
-Start Docker Desktop, then choose **Manage Machines → Create VM → Create & Open**. The defaults work without typing anything. Launchpad prepares the disk, starts the Omarchy desktop, installs the bridge agent, and loads your apps without a guest sign-in on first boot.
+Start Docker Desktop, then choose **Set up Omarchy** on first launch. If you already have a saved machine, choose **Create VM** in **Manage Machines**. Keep the suggested settings and choose **Create and start VM**. Launchpad prepares the disk, starts Omarchy in the background, installs the bridge agent, and loads your apps without a guest sign-in on first boot. Use **Start VM** to boot a saved virtual machine in the background.
+
+X11 and Xwayland apps open in individual macOS windows. Launchpad gives Google Chrome and Omarchy web apps that use Chrome separate X11 profiles. Omarchy Terminal opens the guest shell in macOS Terminal over SSH. Apps that require native Wayland still need Wayland window streaming.
+
+On a connected VM, choose **Install apps…** to open Omarchy Terminal. After installing an app with a desktop launcher, return to Launchpad and choose **Refresh**.
 
 You can supply a guest password for later sign-ins and `sudo`. If you leave it blank, Launchpad generates one and saves it in the owner-only file `~/Library/Application Support/omarchy-launchpad/VMs/<workspace-id>/shell/guest-password`.
 

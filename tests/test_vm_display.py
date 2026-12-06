@@ -1,0 +1,66 @@
+"""Regression coverage for matching the headless VM monitor to the Mac display."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location(
+    "vm_apps", Path(__file__).resolve().parents[1] / "src/remote/vm_apps.py"
+)
+vm_apps = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vm_apps)
+
+
+class VmDisplayTests(unittest.TestCase):
+    def test_scales_active_vm_monitor_and_checks_readback(self):
+        before = [{"name": "Virtual-1", "focused": True, "width": 1920,
+                   "height": 1080, "scale": 1}]
+        after = [{**before[0], "scale": 0.75}]
+        with patch.object(vm_apps, "desktop_environment"), patch.object(
+            vm_apps.subprocess, "check_output", side_effect=[
+                json.dumps(before).encode(), b"ok\n", json.dumps(after).encode()
+            ]
+        ) as command:
+            vm_apps.match_host_display("2560x1440")
+        self.assertEqual(
+            command.call_args_list[1].args[0],
+            ["hyprctl", "eval", 'hl.monitor({ output = "Virtual-1", '
+             'mode = "1920x1080", position = "auto", scale = 0.75 })'],
+        )
+
+    def test_rejects_a_monitor_that_did_not_resize(self):
+        monitor = [{"name": "Virtual-1", "focused": True, "width": 1920,
+                    "height": 1080, "scale": 1}]
+        with patch.object(vm_apps, "desktop_environment"), patch.object(
+            vm_apps.subprocess, "check_output", side_effect=[
+                json.dumps(monitor).encode(), b"ok\n", json.dumps(monitor).encode()
+            ]
+        ):
+            with self.assertRaisesRegex(RuntimeError, "could not match"):
+                vm_apps.match_host_display("2560x1440")
+
+    def test_chrome_uses_one_pixel_per_mac_point_despite_guest_hidpi(self):
+        # Omarchy's desktop can use 2x GTK scaling even with monitor scale 1.
+        # The bridge forwards X11 pixels as Mac points, so Chrome must use 1x.
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            vm_apps, "desktop_environment"
+        ), patch.object(
+            vm_apps, "chrome_window", side_effect=[False, True, True]
+        ), patch.object(vm_apps.subprocess, "run") as launch, patch.dict(
+            vm_apps.os.environ, {"GDK_SCALE": "2"}
+        ):
+            vm_apps.chrome_entry("open", "google-chrome.desktop", [], Path(directory))
+        self.assertIn("--force-device-scale-factor=1", launch.call_args.args[0])
+
+    def test_rejects_invalid_or_excessive_dimensions(self):
+        with patch.object(vm_apps, "desktop_environment") as environment:
+            for size in ("0x900", "99999x900", "1440x900;echo bad", "1440x900\n"):
+                with self.assertRaises(ValueError):
+                    vm_apps.match_host_display(size)
+            environment.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

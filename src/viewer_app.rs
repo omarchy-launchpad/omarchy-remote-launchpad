@@ -11,13 +11,19 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSMenu,
-    NSMenuItem,
+    NSMenuItem, NSScreen,
 };
 use objc2_foundation::{
     MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes,
     NSString, NSTimer,
 };
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    process::Command,
+};
 
 pub struct Session {
     pub(crate) host: Host,
@@ -30,7 +36,18 @@ pub struct Session {
 impl Session {
     pub fn start(host: Host, app: App) -> Result<Self, String> {
         let token = remote::token().map_err(|e| e.to_string())?;
-        let watch = remote::watch(&host, &token, &app)?;
+        // AppKit frames are in logical points. The guest compositor runs at
+        // scale 1, so pixels matching those points preserve the host UI size.
+        let display = NSScreen::mainScreen(MainThreadMarker::new().expect("main thread"))
+            .map(|screen| screen.frame().size)
+            .and_then(|size| {
+                let (width, height) = (size.width.round() as u32, size.height.round() as u32);
+                (640..=8192)
+                    .contains(&width)
+                    .then_some((width, height))
+                    .filter(|(_, height)| (480..=8192).contains(height))
+            });
+        let watch = remote::watch(&host, &token, &app, display)?;
         Ok(Self {
             host,
             app,
@@ -134,6 +151,15 @@ pub fn run(entry: Result<(Host, App), String>) {
     let mtm = MainThreadMarker::new().expect("AppKit requires the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    if let Ok((host @ Host::LocalVm { .. }, remote_app)) = &entry
+        && remote_app.id == "omarchy-terminal.desktop"
+    {
+        if let Err(error) = open_vm_terminal(host) {
+            app.finishLaunching();
+            alert(mtm, &error.to_string());
+        }
+        return;
+    }
     let session = match entry.and_then(|(host, app)| Session::start(host, app)) {
         Ok(session) => session,
         Err(error) => {
@@ -168,6 +194,38 @@ pub fn run(entry: Result<(Host, App), String>) {
     unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
     app.run();
     timer.invalidate();
+}
+
+pub(crate) fn open_vm_terminal(host: &Host) -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("Omarchy-{}.command", remote::token()?));
+    let ssh = host.terminal_command();
+    let mut script = String::from("#!/bin/sh\n/bin/rm -f -- \"$0\"\nexec /usr/bin/ssh");
+    for arg in ssh.get_args() {
+        remote::push_shell_arg(&mut script, &arg.to_string_lossy());
+    }
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&path)?;
+        writeln!(file, "{script}")?;
+        drop(file);
+        let status = Command::new("/usr/bin/open")
+            .args(["-a", "/System/Applications/Utilities/Terminal.app"])
+            .arg(&path)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "Could not open Terminal. {status}"
+            )));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
 }
 
 fn alert(mtm: MainThreadMarker, error: &str) {

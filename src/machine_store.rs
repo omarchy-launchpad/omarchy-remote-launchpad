@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     net::{Ipv4Addr, TcpListener},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -102,6 +103,17 @@ impl Machine {
         initialize_workspace(&path, *port)
             .map_err(|error| format!("Could not prepare the VM workspace. {error}"))?;
         Ok(Some(path))
+    }
+
+    pub fn guest_password_file(&self, root: &Path) -> Option<PathBuf> {
+        let MachineConnection::Vm { workspace, .. } = &self.connection else {
+            return None;
+        };
+        let path = vm_workspace(root, workspace.as_deref())
+            .ok()??
+            .join("shell/guest-password");
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        (metadata.is_file() && metadata.permissions().mode() & 0o077 == 0).then_some(path)
     }
 
     pub fn remove_vm_storage(&self, root: &Path) -> Result<(), String> {

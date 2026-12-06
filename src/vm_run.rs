@@ -1,7 +1,7 @@
-//! Client for the Try Omarchy run-mode protocol.
+//! Lifecycle of a headless Try Omarchy guest.
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader},
     os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -176,129 +176,96 @@ fn runtime_command(path: &Path) -> Command {
 
 pub struct VmRun {
     child: Child,
-    // The helper treats EOF as a request to shut down the guest.
-    _input: ChildStdin,
-    events: Receiver<serde_json::Value>,
+    // Closing stdin tells the launcher to stop QEMU and its bridges.
+    input: ChildStdin,
+    events: Receiver<String>,
     message: String,
+    ready: bool,
     failed: bool,
-    factory_lock: Option<File>,
 }
 
 impl VmRun {
-    /// Returns None while another VM is preparing the shared factory disk.
-    pub fn try_start(
-        helper: &Path,
-        name: &str,
-        storage: Option<&Path>,
-    ) -> Result<Option<Self>, String> {
-        let mut factory_lock = None;
-        if let Some(workspace) = storage
-            && !workspace.join("shell/disk.img").is_file()
-        {
-            let Some((lock, cached)) = prepare_factory(helper, workspace)
-                .map_err(|error| format!("Could not prepare the Omarchy image cache. {error}"))?
-            else {
-                return Ok(None);
-            };
-            // The downloader unlocks before decompression. Keep another
-            // fresh VM from racing the launcher's shared .img.partial file.
-            factory_lock = (!cached).then_some(lock);
-        }
-        let product = if name.chars().count() <= 64 && name.len() <= 255 {
-            name
-        } else {
-            "Omarchy"
-        };
-        let mut config = serde_json::json!({
-            "version": 1,
-            "productName": product,
-            "bridges": ["clipboard", "battery", "timezone"],
-            "network": "shared",
-        });
-        if let Some(path) = storage {
-            config["storageRoot"] = path.to_str().ok_or("Invalid VM storage path.")?.into();
-        }
-        let mut line = serde_json::to_vec(&config).map_err(|e| e.to_string())?;
-        line.push(b'\n');
-
-        // Follow the upstream client. Inherited overrides can select another disk or network.
-        let mut child = runtime_command(helper)
-            .arg("--run-vm")
+    pub fn start(helper: &Path, name: &str, storage: &Path, port: u16) -> Result<Self, String> {
+        let scripts = helper
+            .parent()
+            .expect("runtime helper has a parent")
+            .join("../Resources/scripts");
+        let mut child = runtime_command(Path::new("/bin/bash"))
+            .args([
+                "-c",
+                include_str!("vm_run/run-headless.sh"),
+                "run-headless-vm",
+            ])
+            .arg(scripts)
+            .env("OMARCHY_PRODUCT_NAME", name)
+            .env("OMARCHY_QEMU_GPU_STATE_ROOT", storage)
+            .env("OMARCHY_QEMU_GPU_PORT_FORWARDS", format!("tcp:{port}:22"))
+            .env("OMARCHY_QEMU_GPU_IMMERSIVE", "0")
+            .env("OMARCHY_QEMU_GPU_BRIDGES", "clipboard battery timezone")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Could not start the Omarchy runtime. {e}"))?;
-        let mut input = child.stdin.take().expect("piped VM input");
-        if let Err(error) = input.write_all(&line) {
-            drop(input);
-            thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Err(format!("Could not configure the Omarchy runtime. {error}"));
-        }
-        let mut stdout = BufReader::new(child.stdout.take().expect("piped VM output"));
+            .map_err(|error| format!("Could not start the Omarchy runtime. {error}"))?;
+        let input = child.stdin.take().expect("piped VM input");
+        let stderr = child.stderr.take().expect("piped VM errors");
         let (sender, events) = mpsc::channel();
         thread::spawn(move || {
-            let mut line = Vec::new();
-            while let Ok(size) = stdout.by_ref().take(16_385).read_until(b'\n', &mut line) {
-                if size == 0 {
-                    break;
-                }
-                if size <= 16_384
-                    && let Ok(event) = serde_json::from_slice(&line)
-                    && sender.send(event).is_err()
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                if (line.starts_with("[qemu-gpu] Ready.") || line.starts_with("run-qemu-gpu: "))
+                    && sender.send(line).is_err()
                 {
                     break;
                 }
-                line.clear();
             }
         });
-        Ok(Some(Self {
+
+        Ok(Self {
             child,
-            _input: input,
+            input,
             events,
             message: "Starting Omarchy…".into(),
+            ready: false,
             failed: false,
-            factory_lock,
-        }))
+        })
     }
 
     pub fn message(&self) -> &str {
         &self.message
     }
 
+    pub fn is_ready(&self) -> bool {
+        self.ready && !self.failed
+    }
+
     pub fn shutdown(mut self) -> Result<(), String> {
-        drop(self._input);
-        self.child
+        drop(self.input);
+        let status = self
+            .child
             .wait()
             .map_err(|error| format!("Could not stop the VM before removing its disk. {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "Could not stop the VM before removing its disk. {status}"
+            ));
+        }
         Ok(())
     }
 
-    /// Returns whether the displayed status changed and whether the helper exited.
+    /// Returns whether the displayed status changed and whether the launcher exited.
     pub fn poll(&mut self) -> (bool, bool) {
         let mut changed = false;
         loop {
             match self.events.try_recv() {
-                Ok(event) => {
-                    if event["version"].as_u64() != Some(1) {
-                        continue;
-                    }
-                    let message = match event["event"].as_str() {
-                        Some("error") => {
-                            self.failed = true;
-                            event["message"].as_str().map(str::to_owned)
-                        }
-                        Some("progress") if !self.failed => Some(progress(&event)),
-                        Some("ready") if !self.failed => {
-                            self.factory_lock = None;
-                            Some("VM started.".into())
-                        }
-                        Some("stopping") if !self.failed => Some("Shutting down Omarchy…".into()),
-                        _ => None,
-                    };
-                    if let Some(message) = message {
-                        self.message = message;
+                Ok(line) => {
+                    if let Some(error) = line.strip_prefix("run-qemu-gpu: ") {
+                        self.failed = true;
+                        self.message = error.to_owned();
+                        changed = true;
+                    } else if !self.failed {
+                        self.ready = true;
+                        self.message = "VM started.".into();
                         changed = true;
                     }
                 }
@@ -313,7 +280,7 @@ impl VmRun {
                         }
                         _ => {
                             self.message =
-                                "Omarchy stopped unexpectedly. Try opening the VM again.".into();
+                                "Omarchy stopped unexpectedly. Try starting the VM again.".into();
                             (true, true)
                         }
                     };
@@ -323,28 +290,11 @@ impl VmRun {
     }
 }
 
-fn progress(event: &serde_json::Value) -> String {
-    let phase = match event["phase"].as_str() {
-        Some("waiting-for-download") => "Waiting for the Omarchy image",
-        Some("downloading") => "Downloading the Omarchy image",
-        Some("reconnecting") => "Reconnecting to resume the download",
-        Some("paused") => "Download paused until an unmetered connection is available",
-        Some("verifying-download" | "verifying") => "Verifying the Omarchy image",
-        Some("preparing" | "finishing") => "Preparing the VM disk",
-        _ => "Starting Omarchy",
-    };
-    match event["percent"].as_u64().filter(|percent| *percent <= 100) {
-        Some(percent) => format!("{phase} ({percent}%)"),
-        None => format!("{phase}…"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
         time::{Duration, Instant},
     };
 
@@ -403,37 +353,41 @@ mod tests {
     }
 
     #[test]
-    fn starts_run_mode_for_the_selected_disk_and_keeps_its_input_open() {
+    fn starts_headless_and_stops_when_launchpad_closes_the_pipe() {
         let root = std::env::temp_dir().join(format!(
             "launchpad-run-mode-{}",
             crate::remote::token().unwrap()
         ));
-        fs::create_dir(&root).unwrap();
-        let helper = root.join("omarchy-vm-helper");
+        let helper = root.join("Runtime/Contents/MacOS/omarchy-vm-helper");
+        let scripts = root.join("Runtime/Contents/Resources/scripts");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::create_dir_all(&scripts).unwrap();
         fs::write(
-            &helper,
-            r#"#!/bin/sh
+            scripts.join("run-qemu-gpu.sh"),
+            r#"#!/bin/bash
 set -eu
-test "$1" = "--run-vm"
-IFS= read -r config
-printf '%s' "$config" > "$(dirname "$0")/config.json"
-printf '%s\n' '{"version":1,"event":"progress","phase":"downloading","percent":45}'
-printf '%s\n' '{"version":1,"event":"ready"}'
-if IFS= read -r request; then exit 1; fi
-touch "$(dirname "$0")/shutdown"
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+[[ $script_dir == */Resources/scripts ]]
+[[ $OMARCHY_PRODUCT_NAME == Development ]]
+[[ $OMARCHY_QEMU_GPU_PORT_FORWARDS == tcp:32222:22 ]]
+args=(
+  -device "virtio-gpu-gl-pci,id=omarchy-gpu,max_outputs=1"
+  -display "cocoa,gl=on,show-cursor=on,zoom-to-fit=on,full-screen=$full_screen,full-grab=on,immersive=$immersive,swap-opt-cmd=off"
+)
+[[ "${args[*]}" == "-device virtio-gpu-pci,id=omarchy-gpu,max_outputs=1 -display none" ]]
+cd "$OMARCHY_QEMU_GPU_STATE_ROOT"
+trap 'touch shutdown; exit 0' TERM
+echo "[qemu-gpu] Ready. QMP: test" >&2
+while :; do sleep 0.1; done
 "#,
         )
         .unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
 
         let workspace = root.join("Development guest");
-        fs::create_dir_all(workspace.join("shell")).unwrap();
-        fs::write(workspace.join("shell/disk.img"), b"existing disk").unwrap();
-        let mut run = VmRun::try_start(&helper, "Development", Some(&workspace))
-            .unwrap()
-            .unwrap();
+        fs::create_dir(&workspace).unwrap();
+        let mut run = VmRun::start(&helper, "Development", &workspace, 32222).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !run.message().starts_with("VM started.") {
+        while run.message() != "VM started." {
             let (_, exited) = run.poll();
             assert!(
                 !exited,
@@ -443,17 +397,9 @@ touch "$(dirname "$0")/shutdown"
             assert!(Instant::now() < deadline, "VM readiness timed out");
             thread::sleep(Duration::from_millis(10));
         }
-        let config: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
-        assert_eq!(config["version"], 1);
-        assert_eq!(config["productName"], "Development");
-        assert_eq!(config["storageRoot"], workspace.to_str().unwrap());
-        assert_eq!(config["network"], "shared");
-
-        let shutdown = root.join("shutdown");
-        assert!(!shutdown.exists());
+        assert!(!workspace.join("shutdown").exists());
         run.shutdown().unwrap();
-        assert!(shutdown.is_file());
+        assert!(workspace.join("shutdown").is_file());
         fs::remove_dir_all(root).unwrap();
     }
 }

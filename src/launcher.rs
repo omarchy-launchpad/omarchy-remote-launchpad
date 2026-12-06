@@ -27,7 +27,7 @@ const INSET: f64 = 20.;
 const LIST_WIDTH: f64 = WIDTH - 2. * INSET;
 const ROW_HEIGHT: f64 = 40.;
 
-const PANEL: u32 = 0x1d1f29;
+pub(crate) const PANEL: u32 = 0x1d1f29;
 const BORDER: u32 = 0x3a3f5b;
 pub(crate) const SELECTION: u32 = 0x272936;
 pub(crate) const TEXT: u32 = 0xb5bfe2;
@@ -196,6 +196,9 @@ pub(crate) fn panel(mtm: MainThreadMarker, frame: NSRect, title: &str) -> Retain
     window.setMovableByWindowBackground(true);
     window.center();
     let border = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+    border.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
     border.setBoxType(NSBoxType::Custom);
     border.setTitlePosition(NSTitlePosition::NoTitle);
     border.setCornerRadius(0.);
@@ -210,6 +213,7 @@ pub struct Launcher {
     pub window: Retained<NSWindow>,
     pub host: Option<Host>,
     open: Retained<NSButton>,
+    install: Retained<NSButton>,
     host_label: Retained<NSTextField>,
     pub(crate) search: Retained<NSTextField>,
     table: Retained<NSTableView>,
@@ -227,13 +231,12 @@ impl Launcher {
         let v = window.contentView().unwrap();
 
         let search =
-            NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(INSET - 2., 491., 145., 22.));
-        search.setBezeled(false);
-        search.setDrawsBackground(false);
-        search.setFocusRingType(NSFocusRingType::None);
+            NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(INSET, 486., 142., 30.));
+        search.setBezeled(true);
         search.setFont(Some(&mono(14.)));
         search.setTextColor(Some(&color(TEXT)));
-        search.setPlaceholderString(Some(&NSString::from_str("Go…")));
+        search.setPlaceholderString(Some(&NSString::from_str("Search apps")));
+        search.setAccessibilityLabel(Some(&NSString::from_str("Search apps")));
         search.setToolTip(Some(&NSString::from_str(
             "Search by app name or desktop ID",
         )));
@@ -269,7 +272,7 @@ impl Launcher {
         }
         let scroll = NSScrollView::initWithFrame(
             NSScrollView::alloc(mtm),
-            rect(INSET, 60., LIST_WIDTH, 420.),
+            rect(INSET, 93., LIST_WIDTH, 380.),
         );
         scroll.setBackgroundColor(&color(PANEL));
         scroll.setDrawsBackground(true);
@@ -283,21 +286,33 @@ impl Launcher {
         );
         status.setFont(Some(&mono(12.)));
         status.setTextColor(Some(&color(MUTED)));
-        status.setFrame(rect(INSET - 2., 7., 125., 35.));
+        status.setFrame(rect(INSET, 49., LIST_WIDTH, 36.));
         let open = button(
             mtm,
             "Launch",
             target,
             sel!(chooseApp:),
-            rect(268., 18., 52., 28.),
+            rect(250., 17., 70., 28.),
         );
+        open.setBordered(true);
+        open.setContentTintColor(None);
         open.setKeyEquivalent(&NSString::from_str("\r"));
+        let install = button(
+            mtm,
+            "Install apps…",
+            target,
+            sel!(installApps:),
+            rect(INSET, 17., 96., 28.),
+        );
+        install.setToolTip(Some(&NSString::from_str("Install apps in the Omarchy VM")));
+        install.setHidden(true);
+        install.setEnabled(false);
         let refresh = button(
             mtm,
             "Refresh",
             target,
             sel!(refresh:),
-            rect(200., 18., 60., 28.),
+            rect(124., 17., 60., 28.),
         );
         refresh.setToolTip(Some(&NSString::from_str("Refresh apps")));
         let lock = button(
@@ -305,7 +320,7 @@ impl Launcher {
             "Lock",
             target,
             sel!(lockOmarchy:),
-            rect(147., 18., 48., 28.),
+            rect(192., 17., 48., 28.),
         );
         lock.setToolTip(Some(&NSString::from_str("Lock Omarchy")));
         let close = button(
@@ -318,13 +333,15 @@ impl Launcher {
         close.setFont(Some(&mono(16.)));
         close.setKeyEquivalent(&NSString::from_str("\u{1b}"));
         close.setToolTip(Some(&NSString::from_str("Close launchpad")));
+        close.setAccessibilityLabel(Some(&NSString::from_str("Close launchpad")));
         v.addSubview(&close);
-        v.addSubview(&lock);
-        v.addSubview(&refresh);
         open.setEnabled(false);
         v.addSubview(&search);
         v.addSubview(&scroll);
         v.addSubview(&status);
+        v.addSubview(&install);
+        v.addSubview(&refresh);
+        v.addSubview(&lock);
         v.addSubview(&open);
         window.makeFirstResponder(Some(&search));
         Self {
@@ -332,6 +349,7 @@ impl Launcher {
             host: None,
             host_label,
             open,
+            install,
             search,
             table,
             rows,
@@ -352,6 +370,9 @@ impl Launcher {
     pub fn configure(&mut self, host: Result<Host, String>) {
         self.host = None;
         self.clear_apps("Checking connection…");
+        self.install
+            .setHidden(!matches!(&host, Ok(Host::LocalVm { .. })));
+        self.set_install_available(false);
         let name = NSString::from_str(host.as_ref().map_or("", |h| h.name()));
         self.host_label.setStringValue(&name);
         self.host_label.setToolTip(Some(&name));
@@ -359,6 +380,9 @@ impl Launcher {
             Ok(host) => self.host = Some(host),
             Err(e) => self.error(&e),
         }
+    }
+    pub fn set_install_available(&self, online: bool) {
+        self.install.setEnabled(online && !self.install.isHidden());
     }
     pub fn load_apps(&mut self) {
         let Some(host) = &self.host else {

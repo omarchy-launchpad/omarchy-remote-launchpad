@@ -98,9 +98,15 @@ mod ui {
             std::env::temp_dir().join(format!("launchpad-appkit-{}", remote::token().unwrap()));
         let target_path = root.join("launchpad.local");
         let machine_path = target_path.with_extension("machines.json");
-        let vm = crate::machine_store::create_vm("Saved VM", &[], |_| false).unwrap();
+        let mut vm = crate::machine_store::create_vm("Saved VM", &[], |_| false).unwrap();
+        let ssh = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        if let crate::machine_store::MachineConnection::Vm { port, user, .. } = &mut vm.connection {
+            *port = ssh.local_addr().unwrap().port();
+            *user = "omarchy".into();
+        }
         let vm_dir = vm.vm_storage(&root.join("VMs")).unwrap().unwrap();
-        let vm_disk = vm_dir.join("disk.img");
+        std::fs::create_dir(vm_dir.join("shell")).unwrap();
+        let vm_disk = vm_dir.join("shell/disk.img");
         std::fs::write(&vm_disk, b"guest data").unwrap();
         crate::machine_store::save(&machine_path, &[vm]).unwrap();
         let delegate = setup(
@@ -134,8 +140,9 @@ mod ui {
             .unwrap()
             .downcast::<NSTableView>()
             .unwrap();
-        assert_eq!(table.numberOfColumns(), 4);
-        assert!(table.headerView().is_some());
+        assert_eq!(table.numberOfColumns(), 1);
+        assert!(table.headerView().is_none());
+        assert!(!scroll.isHidden());
         let button = |title: &str| {
             subviews
                 .iter()
@@ -143,15 +150,180 @@ mod ui {
                 .find(|button| button.title().to_string() == title)
                 .unwrap_or_else(|| panic!("Missing {title} button"))
         };
-        let add = button("Add Remote");
-        let create = button("Create VM");
-        let remove = button("Remove");
+        let add = button("+ Add remote");
+        let create = button("+ Create VM");
+        let remove = button("Remove…");
+        let details = button("Details…");
+        assert_eq!(table.doubleAction(), Some(sel!(connectClickedMachine:)));
+        assert!(
+            !subviews
+                .iter()
+                .filter_map(|v| v.downcast::<NSButton>().ok())
+                .any(|button| button.title().to_string() == "Open machine →")
+        );
+        let menu = table
+            .menu()
+            .expect("machine settings are available by right-click");
+        assert!(menu.itemWithTitle(&text("Manage machine…")).is_some());
+        let open_details = || menu.performActionForItemAtIndex(0);
+        let back = button("‹ Machines");
+        let assert_no_text_button_overlap = || {
+            for label in subviews
+                .iter()
+                .filter_map(|v| v.downcast::<NSTextField>().ok())
+            {
+                if label.isHidden() || label.stringValue().is_empty() {
+                    continue;
+                }
+                for button in subviews
+                    .iter()
+                    .filter_map(|v| v.downcast::<NSButton>().ok())
+                {
+                    if button.isHidden() {
+                        continue;
+                    }
+                    let a = label.frame();
+                    let b = button.frame();
+                    let overlap = a.origin.x < b.origin.x + b.size.width
+                        && b.origin.x < a.origin.x + a.size.width
+                        && a.origin.y < b.origin.y + b.size.height
+                        && b.origin.y < a.origin.y + a.size.height;
+                    assert!(
+                        !overlap,
+                        "Text {:?} overlaps button {:?}",
+                        label.stringValue(),
+                        button.title()
+                    );
+                }
+            }
+        };
         assert!(!add.isHidden());
         assert!(!create.isHidden());
-        assert!(remove.isEnabled());
+        assert!(remove.isHidden());
+        let start = button("Start VM");
+        let connect = button("Connect");
+        assert!(connect.isHidden(), "a stopped VM needs to start first");
+        assert!(!start.isHidden());
+        assert_eq!(start.frame().origin.x, create.frame().origin.x);
+        assert_eq!(start.frame().size.width, create.frame().size.width);
+        assert_eq!(start.alignment(), NSTextAlignment::Center);
+        assert_eq!(create.alignment(), NSTextAlignment::Center);
+        if create.isEnabled() {
+            assert_eq!(start.keyEquivalent().to_string(), "\r");
+        }
+        assert_no_text_button_overlap();
+        assert!(!details.isHidden());
+        unsafe { details.performClick(None) };
+        assert!(scroll.isHidden());
+        assert!(!back.isHidden());
+        assert!(!remove.isHidden());
+        assert!(!start.isHidden());
+        assert!(connect.isHidden());
+        assert!(button("Set up access…").isHidden());
+        let has_visible_text = |message: &str| {
+            subviews
+                .iter()
+                .filter_map(|view| view.downcast::<NSTextField>().ok())
+                .any(|label| !label.isHidden() && label.stringValue().to_string().contains(message))
+        };
+        assert!(has_visible_text("VM status: Stopped"));
+        assert!(has_visible_text("Access: Automatic setup"));
+        assert_no_text_button_overlap();
+        if start.isEnabled() {
+            let helper = root.join("Runtime/Contents/MacOS/omarchy-vm-helper");
+            let scripts = root.join("Runtime/Contents/Resources/scripts");
+            std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&scripts).unwrap();
+            std::fs::write(
+                scripts.join("run-qemu-gpu.sh"),
+                r#"#!/bin/bash
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+args=(
+  -device "virtio-gpu-gl-pci,id=omarchy-gpu"
+  -display "cocoa,gl=on,show-cursor=on,zoom-to-fit=on,full-screen=$full_screen,full-grab=on,immersive=$immersive,swap-opt-cmd=off"
+)
+trap 'exit 0' TERM
+echo '[qemu-gpu] Ready. fixture' >&2
+while :; do sleep 0.1; done
+"#,
+            )
+            .unwrap();
+            let runtime = delegate
+                .ivars()
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .machines
+                .hold_vm_runtime_preparation();
+            unsafe { start.performClick(None) };
+            let progress = subviews
+                .iter()
+                .find_map(|view| view.downcast::<NSProgressIndicator>().ok())
+                .unwrap();
+            assert!(!progress.isHidden());
+            assert!(has_visible_text("VM status: Starting"));
+            assert!(!start.isEnabled());
+            assert!(connect.isHidden());
+            runtime.send(Ok(helper)).unwrap();
+            pump_until(&delegate, || has_visible_text("VM status: Running"));
+            assert!(start.isHidden());
+            assert!(connect.isEnabled());
+            assert!(progress.isHidden());
+
+            // Close the fixture connection before authentication to exercise recovery.
+            let disconnect = std::thread::spawn(move || drop(ssh.accept().unwrap()));
+            unsafe { connect.performClick(None) };
+            assert!(!progress.isHidden());
+            assert!(has_visible_text("Connecting to"));
+            assert!(!connect.isEnabled());
+            pump_until(&delegate, || progress.isHidden());
+            disconnect.join().unwrap();
+            assert!(
+                has_visible_text("click Connect to retry"),
+                "{:?}",
+                subviews
+                    .iter()
+                    .filter_map(|view| view.downcast::<NSTextField>().ok())
+                    .filter(|label| !label.isHidden())
+                    .map(|label| label.stringValue().to_string())
+                    .collect::<Vec<_>>()
+            );
+            assert!(connect.isEnabled());
+            assert_no_text_button_overlap();
+        }
         unsafe { remove.performClick(None) };
+        assert_eq!(table.numberOfRows(), 1, "removal requires confirmation");
+        assert!(vm_dir.exists());
+        assert!(has_visible_text("permanently delete its disk"));
+        let cancel = button("Cancel");
+        assert!(!cancel.isHidden());
+        assert_eq!(cancel.keyEquivalent().to_string(), "\r");
+        assert!(remove.keyEquivalent().is_empty());
+        assert!(start.isHidden() && connect.isHidden());
+        assert_no_text_button_overlap();
+        let enter = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.,
+            panel.windowNumber(), None, &text("\r"), &text("\r"), false, 36,
+        ).unwrap();
+        assert!(panel.performKeyEquivalent(&enter));
+        assert!(scroll.isHidden(), "Cancel returns to machine details");
+        assert!(cancel.isHidden());
+        assert!(vm_disk.exists());
+        unsafe { back.performClick(None) };
+        assert!(!scroll.isHidden());
+        open_details();
+        unsafe {
+            remove.performClick(None);
+            remove.performClick(None);
+        };
         assert_eq!(table.numberOfRows(), 0);
+        assert!(scroll.isHidden(), "empty state has no reserved list space");
+        assert!(connect.isHidden(), "empty list has nothing to connect to");
+        assert_eq!(panel.contentView().unwrap().frame().size.height, 300.);
+        assert!(!add.isHidden());
+        assert!(!create.isHidden());
         assert!(!vm_dir.exists(), "removing a VM deletes its disk files");
+        assert_no_text_button_overlap();
         let input = subviews
             .iter()
             .filter_map(|view| view.downcast::<NSTextField>().ok())
@@ -164,7 +336,18 @@ mod ui {
             assert!(!save.isHidden());
             let editor = input.currentEditor().expect("Add Remote focuses the input");
             editor.setString(&text(destination));
+            assert!(scroll.isHidden());
+            assert!(add.isHidden());
+            assert!(button("Connect").isHidden());
+            assert!(!back.isHidden());
+            assert_no_text_button_overlap();
             unsafe { save.performClick(None) };
+            assert!(!button("Connect").isHidden());
+            unsafe { back.performClick(None) };
+            assert!(!scroll.isHidden());
+            assert!(!connect.isHidden());
+            assert!(connect.isEnabled());
+            assert_no_text_button_overlap();
         }
         assert_eq!(table.numberOfRows(), 2);
         let saved = crate::machine_store::load(&machine_path).unwrap();
@@ -175,15 +358,29 @@ mod ui {
             .save_to(&target_path)
             .unwrap();
         delegate.refresh(sel!(refresh:), None);
+        open_details();
         assert!(remove.isEnabled());
-        unsafe { remove.performClick(None) };
+        unsafe {
+            remove.performClick(None);
+            remove.performClick(None);
+        };
         assert_eq!(table.numberOfRows(), 1);
+        assert!(
+            !scroll.isHidden(),
+            "removing a machine returns to the list even when others remain"
+        );
+        assert!(remove.isHidden());
+        assert_no_text_button_overlap();
         let saved = crate::machine_store::load(&machine_path).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].address(), "studio");
         assert_eq!(Host::load_from(&target_path).unwrap().name(), "studio");
         assert_eq!(table.selectedRow(), 0);
-        unsafe { remove.performClick(None) };
+        open_details();
+        unsafe {
+            remove.performClick(None);
+            remove.performClick(None);
+        };
         assert_eq!(table.numberOfRows(), 0);
         assert!(!remove.isEnabled());
         assert!(
@@ -196,10 +393,30 @@ mod ui {
         delegate.refresh(sel!(refresh:), None);
         assert_eq!(table.numberOfRows(), 0);
         if create.isEnabled() {
+            assert_eq!(create.title().to_string(), "Set up Omarchy");
+            assert!(create.isBordered());
+            assert_eq!(create.keyEquivalent().to_string(), "\r");
             unsafe { create.performClick(None) };
             assert_eq!(input.stringValue().to_string(), "Omarchy");
-            let save_vm = button("Create & Open");
+            let save_vm = button("Create and start VM");
             assert!(!save_vm.isHidden());
+            assert!(save_vm.isBordered());
+            assert_eq!(save_vm.keyEquivalent().to_string(), "\r");
+            assert!(scroll.isHidden());
+            assert_eq!(panel.contentView().unwrap().frame().size.height, 540.);
+            let password = subviews
+                .iter()
+                .find_map(|view| view.downcast::<NSSecureTextField>().ok())
+                .unwrap();
+            assert!(!password.isHidden());
+            assert_no_text_button_overlap();
+            password.setStringValue(&text("discard-me"));
+            unsafe { back.performClick(None) };
+            assert!(scroll.isHidden());
+            assert_eq!(panel.contentView().unwrap().frame().size.height, 300.);
+            assert_eq!(password.stringValue().to_string(), "");
+            unsafe { create.performClick(None) };
+            assert_eq!(input.stringValue().to_string(), "Omarchy");
             if let Some(data) = std::env::var_os("OMARCHY_LAUNCHPAD_TEST_PROVISION_CACHE") {
                 let data = std::path::PathBuf::from(data);
                 assert!(
@@ -227,7 +444,7 @@ mod ui {
                         !feedback
                             .iter()
                             .any(|label| label.contains("finish Set up access.")
-                                || label.contains("Click Open VM to retry.")
+                                || label.contains("Click Start VM to retry.")
                                 || label.contains("Sign in to Omarchy.")
                                 || label.contains("VM stopped.")
                                 || label.starts_with("Omarchy stopped")
@@ -247,6 +464,16 @@ mod ui {
                     }
                     connected
                 });
+                assert!(
+                    !panel.isVisible(),
+                    "successful VM connection closes Manage Machines"
+                );
+                delegate.with(|c| {
+                    assert!(
+                        c.show_launchpad_after_prompt || c.launcher.window.isVisible(),
+                        "successful VM connection queues the launchpad"
+                    );
+                });
                 let workspace = machine.vm_storage(&data.join("VMs")).unwrap().unwrap();
                 use std::os::unix::fs::PermissionsExt;
                 let password = workspace.join("shell/guest-password");
@@ -259,10 +486,13 @@ mod ui {
                     32
                 );
                 assert!(remove.isEnabled());
-                unsafe { remove.performClick(None) };
+                unsafe {
+                    remove.performClick(None);
+                    remove.performClick(None);
+                };
                 assert_eq!(table.numberOfRows(), 0);
                 println!(
-                    "Create & Open provisioned a guest with form defaults and loaded its apps."
+                    "Create and start VM provisioned a guest with form defaults and loaded its apps."
                 );
             }
         }

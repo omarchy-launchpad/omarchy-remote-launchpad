@@ -23,6 +23,10 @@ pub fn token() -> io::Result<String> {
 }
 
 fn ssh(p: &Host, args: &[&str]) -> Command {
+    ssh_with_display(p, args, None)
+}
+
+fn ssh_with_display(p: &Host, args: &[&str], display: Option<(u32, u32)>) -> Command {
     let mut cmd = p.ssh_command();
     let mut remote = match p {
         Host::Ssh(_) => String::from(
@@ -46,14 +50,34 @@ for ext in Composite DAMAGE X-Resource XTEST; do
 done
 "#);
     }
-    remote.push_str(r#"exec "$agent" --desktop"#);
-    for arg in args {
-        remote.push_str(" '");
-        remote.push_str(&arg.replace('\'', "'\\''"));
-        remote.push('\'');
+    if matches!(p, Host::LocalVm { .. }) && matches!(args[0], "open" | "attach-app") {
+        remote.push_str("exec /usr/bin/python3 -c");
+        push_shell_arg(&mut remote, include_str!("remote/vm_apps.py"));
+        remote.push_str(r#" "$agent""#);
+    } else {
+        remote.push_str(r#"exec "$agent" --desktop"#);
+    }
+    if let (Host::LocalVm { .. }, Some((width, height))) = (p, display)
+        && args.first() == Some(&"open")
+    {
+        push_shell_arg(&mut remote, args[0]);
+        push_shell_arg(&mut remote, &format!("--host-display={width}x{height}"));
+        for arg in &args[1..] {
+            push_shell_arg(&mut remote, arg);
+        }
+    } else {
+        for arg in args {
+            push_shell_arg(&mut remote, arg);
+        }
     }
     cmd.arg(remote);
     cmd
+}
+
+pub(crate) fn push_shell_arg(command: &mut String, arg: &str) {
+    command.push_str(" '");
+    command.push_str(&arg.replace('\'', "'\\''"));
+    command.push('\'');
 }
 
 pub struct Task<T> {
@@ -360,8 +384,13 @@ pub struct Watch {
     pub task: Task<()>,
     pub windows: Receiver<u32>,
 }
-pub fn watch(p: &Host, token: &str, app: &App) -> Result<Watch, String> {
-    let command = ssh(p, &["open", token, &app.id]);
+pub fn watch(
+    p: &Host,
+    token: &str,
+    app: &App,
+    display: Option<(u32, u32)>,
+) -> Result<Watch, String> {
+    let command = ssh_with_display(p, &["open", token, &app.id], display);
     let (tx, windows) = mpsc::sync_channel(64);
     let task = Task::spawn(command, move |stdout, _keep_stdin_open| {
         let mut reader = BufReader::new(stdout);
@@ -400,6 +429,40 @@ mod tests {
         }
         assert!(read_apps(vec![b'x'; 1024 * 1024 + 1].as_slice()).is_err());
     }
+    #[test]
+    fn vm_open_passes_host_size_only_to_the_vm_wrapper() {
+        let vm = Host::parse("vm://guest:2222").unwrap();
+        let args = ["open", "token", "app.desktop"];
+        let command = ssh_with_display(&vm, &args, Some((1440, 900)));
+        let shell = command.get_args().last().unwrap().to_str().unwrap();
+        assert!(shell.ends_with(" 'open' '--host-display=1440x900' 'token' 'app.desktop'"));
+        let attach = ssh_with_display(
+            &vm,
+            &["attach-app", "token", "1", "app.desktop"],
+            Some((1440, 900)),
+        );
+        assert!(
+            attach
+                .get_args()
+                .last()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with(" 'attach-app' 'token' '1' 'app.desktop'")
+        );
+        let ssh_host = Host::parse("studio").unwrap();
+        let regular = ssh_with_display(&ssh_host, &args, Some((1440, 900)));
+        assert!(
+            !regular
+                .get_args()
+                .last()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("--host-display=")
+        );
+    }
+
     #[test]
     fn desktop_ids_remain_one_remote_argument() {
         let p = Host::parse("test").unwrap();

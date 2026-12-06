@@ -109,14 +109,19 @@ impl Host {
     }
 
     pub fn ssh_command(&self) -> Command {
-        self.ssh(false)
+        self.ssh(false, false)
     }
 
     pub fn reachability_command(&self) -> Command {
-        self.ssh(true)
+        self.ssh(true, false)
     }
 
-    fn ssh(&self, probe: bool) -> Command {
+    #[cfg(target_os = "macos")]
+    pub fn terminal_command(&self) -> Command {
+        self.ssh(false, true)
+    }
+
+    fn ssh(&self, probe: bool, tty: bool) -> Command {
         let mut cmd = Command::new("/usr/bin/ssh");
         let destination = match self {
             Self::LocalVm { user, port, .. } => {
@@ -174,7 +179,7 @@ impl Host {
             ]);
         }
         cmd.args([
-            "-T",
+            if tty { "-tt" } else { "-T" },
             "-x",
             "-oBatchMode=yes",
             "-oStrictHostKeyChecking=yes",
