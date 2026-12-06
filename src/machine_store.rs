@@ -85,7 +85,12 @@ impl HostSpecs {
             })
             .and_then(|out| {
                 let out = String::from_utf8(out.stdout).ok()?;
-                out.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok()
+                out.lines()
+                    .nth(1)?
+                    .split_whitespace()
+                    .nth(3)?
+                    .parse::<u64>()
+                    .ok()
             })
             .unwrap_or(256 << 20);
         Self {
@@ -104,8 +109,16 @@ impl HostSpecs {
         [
             range(4.min(self.cpus), self.cpus, self.cpus / 2),
             // Leave 4 GiB for macOS.
-            range(2, self.memory_gib.saturating_sub(4), (self.memory_gib / 2).min(16)),
-            range(32, self.free_disk_gib.min(8192), (self.free_disk_gib / 2).min(128)),
+            range(
+                2,
+                self.memory_gib.saturating_sub(4),
+                (self.memory_gib / 2).min(16),
+            ),
+            range(
+                32,
+                self.free_disk_gib.min(8192),
+                (self.free_disk_gib / 2).min(128),
+            ),
         ]
     }
 }
@@ -409,11 +422,23 @@ mod tests {
 
     #[test]
     fn host_specs_suggest_half_the_mac_within_limits() {
-        let mac = HostSpecs { cpus: 10, memory_gib: 16, free_disk_gib: 500 };
+        let mac = HostSpecs {
+            cpus: 10,
+            memory_gib: 16,
+            free_disk_gib: 500,
+        };
         assert_eq!(mac.ranges(), [(4, 5, 10), (2, 8, 12), (32, 128, 500)]);
-        let small = HostSpecs { cpus: 8, memory_gib: 4, free_disk_gib: 20 };
+        let small = HostSpecs {
+            cpus: 8,
+            memory_gib: 4,
+            free_disk_gib: 20,
+        };
         assert_eq!(small.ranges(), [(4, 4, 8), (2, 2, 2), (32, 32, 32)]);
-        let specs = VmSpecs { cpus: Some(4), memory_gib: Some(6), disk_gib: Some(128) };
+        let specs = VmSpecs {
+            cpus: Some(4),
+            memory_gib: Some(6),
+            disk_gib: Some(128),
+        };
         let env: Vec<_> = specs.environment().collect();
         assert_eq!(
             env,

@@ -822,7 +822,9 @@ impl Machines {
     }
 
     fn spec_numbers(&self) -> [u32; 3] {
-        self.specs.each_ref().map(|slider| slider.doubleValue().round() as u32)
+        self.specs
+            .each_ref()
+            .map(|slider| slider.doubleValue().round() as u32)
     }
 
     pub fn show_spec_values(&self) {
