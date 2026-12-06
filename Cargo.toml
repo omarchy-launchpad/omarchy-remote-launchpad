@@ -6,7 +6,7 @@ description = "Native macOS launcher for seamless remote X11 applications over S
 license = "MIT"
 
 [dependencies]
-x11-bridge-protocol = { git = "https://github.com/omarchy-launchpad/x11-bridge.git", rev = "4bc0f360a11a11f435c3f281403140e6b94c3d2f" }
+x11-bridge-protocol = { git = "https://github.com/omarchy-launchpad/x11-bridge.git", rev = "68b738944eedebe4882bff5d2009108c08752b59" }
 
 [[bin]]
 name = "omarchy-launchpad"
@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSPathUtilities", "NSProcessInfo", "NSString", "NSGeometry", "NSTimer", "NSIndexSet", "NSRunLoop", "NSDate", "NSURL", "NSArray", "NSNotification", "NSDistributedNotificationCenter", "NSData"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSAccessibilityProtocols", "NSAlert", "NSResponder", "NSWindow", "NSScreen", "NSView", "NSControl", "NSTextField", "NSSecureTextField", "NSButton", "NSRunningApplication", "NSBox", "NSAppearance", "NSParagraphStyle", "NSScroller", "NSTableCellView", "NSTableRowView", "NSMenu", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenuItem", "NSScrollView", "NSTextView", "NSText", "NSFont", "NSFontDescriptor", "NSGraphics", "objc2-core-foundation", "NSColor", "NSEvent", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSImage", "NSImageView", "NSCell", "NSTableView", "NSTableColumn", "NSTableHeaderView", "NSUserInterfaceItemIdentification", "NSProgressIndicator", "NSSlider"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSAccessibilityProtocols", "NSAlert", "NSResponder", "NSWindow", "NSScreen", "NSView", "NSControl", "NSTextField", "NSSecureTextField", "NSButton", "NSRunningApplication", "NSBox", "NSAppearance", "NSParagraphStyle", "NSScroller", "NSTableCellView", "NSTableRowView", "NSMenu", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenuItem", "NSScrollView", "NSTextView", "NSText", "NSFont", "NSFontDescriptor", "NSGraphics", "objc2-core-foundation", "NSColor", "NSEvent", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSImage", "NSImageView", "NSCell", "NSTableView", "NSTableColumn", "NSTableHeaderView", "NSUserInterfaceItemIdentification", "NSProgressIndicator", "NSSlider", "NSPasteboard"] }
 
 [[test]]
 name = "native"

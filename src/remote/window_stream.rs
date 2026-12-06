@@ -1,7 +1,7 @@
 use super::Task;
 use omarchy_launchpad::{
     client::{self, Event},
-    messages::{CAP_CAPTURE, CAP_INPUT, CAP_RESIZE, Input},
+    messages::{CAP_CAPTURE, CAP_CLIPBOARD, CAP_INPUT, CAP_RESIZE, Input, MAX_CLIPBOARD},
     protocol::MAX_PAYLOAD,
 };
 use std::{
@@ -23,6 +23,8 @@ pub struct Update {
     pub title: Option<String>,
     pub frame: Option<(u32, u32, Vec<u8>)>,
     pub hidden: bool,
+    /// Latest text an X11 client copied.
+    pub clipboard: Option<String>,
 }
 
 impl Update {
@@ -42,6 +44,7 @@ impl Update {
                 self.hidden = true;
             }
             Event::Destroyed => return false,
+            Event::Clipboard(text) => self.clipboard = Some(text),
         }
         true
     }
@@ -51,6 +54,7 @@ impl Update {
 enum Control {
     Input(Vec<Input>),
     Resize(u32, u32),
+    Clipboard(String),
 }
 
 struct Delivery {
@@ -166,7 +170,7 @@ impl WindowStream {
                 BufReader::new(stdout),
                 stdin,
                 CAP_CAPTURE | CAP_INPUT,
-                CAP_RESIZE,
+                CAP_RESIZE | CAP_CLIPBOARD,
             )?;
             thread::spawn(move || {
                 while let Ok(control) = controls.recv() {
@@ -178,6 +182,12 @@ impl WindowStream {
                             writer.resize(w, h)
                         }
                         Control::Resize(..) => Ok(()),
+                        Control::Clipboard(text)
+                            if writer.info().capabilities & CAP_CLIPBOARD != 0 =>
+                        {
+                            writer.clipboard(text)
+                        }
+                        Control::Clipboard(_) => Ok(()),
                     };
                     if let Err(e) = result
                         && e.kind() != io::ErrorKind::WouldBlock
@@ -245,6 +255,18 @@ impl WindowStream {
         self.with_delivery(|delivery| delivery.send_input(inputs));
     }
 
+    /// Offer Mac text for X11 clients to paste. A full queue drops it; the
+    /// next focus change offers the pasteboard again.
+    pub fn send_clipboard(&self, text: String) {
+        // Oversized text would fail validation and end control delivery.
+        if text.len() > MAX_CLIPBOARD {
+            return;
+        }
+        self.with_delivery(|delivery| {
+            let _ = delivery.sender.try_send(Control::Clipboard(text));
+        });
+    }
+
     pub fn release_input(&self) {
         self.send_input(vec![Input::ReleaseAll]);
     }
@@ -283,6 +305,9 @@ mod tests {
         assert!(update.record(frame(1)));
         assert!(update.record(Event::Hidden));
         assert!(update.hidden && update.frame.is_none());
+        assert!(update.record(Event::Clipboard("a".into())));
+        assert!(update.record(Event::Clipboard("b".into())));
+        assert_eq!(update.clipboard.as_deref(), Some("b"));
 
         let (sender, _) = mpsc::sync_channel(1);
         let mut delivery = Delivery::new(sender);

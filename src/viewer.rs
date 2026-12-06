@@ -9,7 +9,7 @@ use objc2_foundation::{
     MainThreadMarker, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use omarchy_launchpad::{messages::Input, protocol::map_pointer};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 const DEFAULT_VIEWER_WIDTH: f64 = 960.;
 const DEFAULT_VIEWER_HEIGHT: f64 = 720.;
@@ -18,6 +18,33 @@ const VIEWER_FRAME_NAME: &str = "omarchy-launchpad Viewer";
 struct ViewState {
     stream: WindowStream,
     flags: Cell<NSEventModifierFlags>,
+    clipboard: RefCell<ClipboardSync>,
+}
+
+/// Plain-text pasteboard sync on key-window changes, kept free of AppKit.
+#[derive(Default)]
+struct ClipboardSync {
+    /// Newest X11 copy not yet written to the Mac pasteboard.
+    remote: Option<String>,
+    /// Pasteboard change count last offered to or written from the remote.
+    seen: Option<isize>,
+}
+impl ClipboardSync {
+    /// On becoming key. True when the Mac pasteboard changed since last seen;
+    /// that copy is newer than any X11 copy received before focus.
+    fn focus(&mut self, change_count: isize) -> bool {
+        let changed = self.seen.replace(change_count) != Some(change_count);
+        if changed {
+            self.remote = None;
+        }
+        changed
+    }
+    /// On resigning key. Text to write, unless the pasteboard already holds it.
+    fn take_remote(&mut self, current: Option<&str>) -> Option<String> {
+        self.remote
+            .take()
+            .filter(|text| current != Some(text.as_str()))
+    }
 }
 define_class!(
     // SAFETY: All image and window operations run on the AppKit thread.
@@ -33,7 +60,12 @@ define_class!(
             self.ivars().stream.request_close();
         }
         #[unsafe(method(windowDidResignKey:))]
-        fn lost_focus(&self,_:&NSNotification) {self.release_inputs();}
+        fn lost_focus(&self,_:&NSNotification) {
+            self.release_inputs();
+            self.write_pasteboard();
+        }
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn gained_focus(&self,_:&NSNotification) {self.offer_pasteboard();}
     }
     impl RemoteView {
         #[unsafe(method(acceptsFirstMouse:))]
@@ -76,6 +108,33 @@ define_class!(
     }
 );
 impl RemoteView {
+    fn offer_pasteboard(&self) {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        if !self
+            .ivars()
+            .clipboard
+            .borrow_mut()
+            .focus(pasteboard.changeCount())
+        {
+            return;
+        }
+        // SAFETY: NSPasteboardTypeString is an immutable AppKit constant.
+        if let Some(text) = pasteboard.stringForType(unsafe { NSPasteboardTypeString }) {
+            self.ivars().stream.send_clipboard(text.to_string());
+        }
+    }
+    fn write_pasteboard(&self) {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        // SAFETY: NSPasteboardTypeString is an immutable AppKit constant.
+        let kind = unsafe { NSPasteboardTypeString };
+        let current = pasteboard.stringForType(kind).map(|s| s.to_string());
+        let mut sync = self.ivars().clipboard.borrow_mut();
+        if let Some(text) = sync.take_remote(current.as_deref()) {
+            pasteboard.clearContents();
+            pasteboard.setString_forType(&NSString::from_str(&text), kind);
+            sync.seen = Some(pasteboard.changeCount());
+        }
+    }
     fn release_inputs(&self) {
         self.ivars().flags.set(NSEventModifierFlags::empty());
         self.ivars().stream.release_input();
@@ -247,7 +306,7 @@ impl Viewer {
         window.setFrameAutosaveName(&frame_name);
         let view: Retained<RemoteView> = unsafe {
             msg_send![super(RemoteView::alloc(mtm).set_ivars(ViewState{
-            stream, flags: Cell::new(NSEventModifierFlags::empty())
+            stream, flags: Cell::new(NSEventModifierFlags::empty()), clipboard: RefCell::default()
         })),initWithFrame:frame]
         };
         view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
@@ -268,6 +327,9 @@ impl Viewer {
         let Some(update) = stream.poll()? else {
             return Ok(false);
         };
+        if let Some(text) = update.clipboard {
+            self.view.ivars().clipboard.borrow_mut().remote = Some(text);
+        }
         if let Some(title) = update.title {
             self.window.setTitle(&NSString::from_str(&title))
         }
@@ -299,6 +361,24 @@ impl Drop for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasteboard_sync_skips_echoes_and_stale_remote_copies() {
+        let mut sync = ClipboardSync::default();
+        assert!(sync.focus(1));
+        assert!(!sync.focus(1));
+
+        sync.remote = Some("linux".into());
+        assert_eq!(sync.take_remote(Some("mac")), Some("linux".into()));
+        assert_eq!(sync.take_remote(Some("mac")), None);
+        sync.remote = Some("same".into());
+        assert_eq!(sync.take_remote(Some("same")), None);
+
+        // A Mac copy made while unfocused beats an older X11 copy.
+        sync.remote = Some("stale".into());
+        assert!(sync.focus(2));
+        assert_eq!(sync.take_remote(Some("mac")), None);
+    }
+
     #[test]
     fn maps_characters_and_navigation_to_x_keysyms() {
         assert_eq!(keysym("a"), Some(97));
