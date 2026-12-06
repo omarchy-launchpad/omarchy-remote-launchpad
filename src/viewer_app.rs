@@ -10,12 +10,13 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSMenu,
-    NSMenuItem, NSScreen,
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSAutoresizingMaskOptions, NSBorderType, NSFont, NSMenu, NSMenuItem, NSScreen, NSScrollView,
+    NSTextView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes,
-    NSString, NSTimer,
+    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
+    NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 use std::{
     cell::RefCell,
@@ -231,7 +232,21 @@ pub(crate) fn open_vm_terminal(host: &Host) -> io::Result<()> {
 fn alert(mtm: MainThreadMarker, error: &str) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("Remote application unavailable"));
-    alert.setInformativeText(&NSString::from_str(error));
+    // A long error in informativeText grows the alert past the screen and hides its buttons.
+    let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(480., 200.));
+    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    scroll.setHasVerticalScroller(true);
+    scroll.setBorderType(NSBorderType::BezelBorder);
+    let view = NSTextView::initWithFrame(NSTextView::alloc(mtm), frame);
+    view.setString(&NSString::from_str(error));
+    view.setEditable(false);
+    view.setFont(Some(
+        &NSFont::userFixedPitchFontOfSize(11.).unwrap_or_else(|| NSFont::systemFontOfSize(11.)),
+    ));
+    view.setVerticallyResizable(true);
+    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    scroll.setDocumentView(Some(&view));
+    alert.setAccessoryView(Some(&scroll));
     alert.runModal();
 }
 
