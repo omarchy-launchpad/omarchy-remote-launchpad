@@ -48,14 +48,11 @@ fn prepare_disk(
     port: u16,
     password: &mut Vec<u8>,
 ) -> Result<(), String> {
-    let script = vm_script("prepare-vm-disk")?;
     completed(
-        Command::new("/bin/bash")
-            .arg(&script)
-            .arg("--check")
-            .output(),
+        docker_check_command()?.output(),
         "Docker is unavailable for automatic VM setup.",
     )?;
+    let script = vm_script("prepare-vm-disk")?;
     let keys = config::vm_ssh_directory();
     let client = ensure_client_key(&keys)?;
     let deadline = Instant::now() + Duration::from_secs(1800);
@@ -125,6 +122,12 @@ fn prepare_disk(
     })();
     let _ = fs::remove_dir_all(stage);
     result
+}
+
+pub fn docker_check_command() -> Result<Command, String> {
+    let mut command = Command::new("/bin/bash");
+    command.arg(vm_script("prepare-vm-disk")?).arg("--check");
+    Ok(command)
 }
 
 fn private_directory(parent: &Path) -> io::Result<PathBuf> {

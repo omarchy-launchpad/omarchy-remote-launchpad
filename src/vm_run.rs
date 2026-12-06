@@ -11,7 +11,7 @@ use std::{
 
 #[path = "vm_run/provision.rs"]
 mod provision;
-pub use provision::{PreparedVm, prepare_vm, wait_for_desktop};
+pub use provision::{PreparedVm, docker_check_command, prepare_vm, wait_for_desktop};
 
 const FACTORY_DIRECTORY: &str = "shell-factory";
 

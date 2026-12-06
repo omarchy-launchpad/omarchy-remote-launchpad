@@ -417,6 +417,43 @@ while :; do sleep 0.1; done
             assert_eq!(password.stringValue().to_string(), "");
             unsafe { create.performClick(None) };
             assert_eq!(input.stringValue().to_string(), "Omarchy");
+            let username = subviews
+                .iter()
+                .filter_map(|view| view.downcast::<NSTextField>().ok())
+                .find(|field| {
+                    field.placeholderString().as_deref() == Some(&*text("Guest username"))
+                })
+                .unwrap();
+            input.setStringValue(&text("Disposable VM"));
+            username.setStringValue(&text("fixture_user"));
+            password.setStringValue(&text("fixture-password"));
+            for _ in 0..2 {
+                let mut check = crate::vm_run::docker_check_command().unwrap();
+                check.env("DOCKER_HOST", "tcp://127.0.0.1:1");
+                delegate.with(|controller| controller.machines.use_docker_check_command(check));
+                assert!(panel.performKeyEquivalent(&enter));
+                assert!(!save_vm.isEnabled());
+                assert!(has_visible_text("Checking Docker"));
+                assert_eq!(table.numberOfRows(), 0);
+                pump_until(&delegate, || save_vm.isEnabled());
+                assert!(!save_vm.isHidden());
+                assert!(has_visible_text("Docker check failed."));
+                assert_eq!(save_vm.keyEquivalent().to_string(), "\r");
+                assert_eq!(input.stringValue().to_string(), "Disposable VM");
+                assert_eq!(username.stringValue().to_string(), "fixture_user");
+                assert_eq!(password.stringValue().to_string(), "fixture-password");
+                assert!(
+                    crate::machine_store::load(&machine_path)
+                        .unwrap()
+                        .is_empty()
+                );
+                assert_no_text_button_overlap();
+            }
+            unsafe {
+                back.performClick(None);
+                create.performClick(None);
+            }
+            assert_eq!(input.stringValue().to_string(), "Omarchy");
             if let Some(data) = std::env::var_os("OMARCHY_LAUNCHPAD_TEST_PROVISION_CACHE") {
                 let data = std::path::PathBuf::from(data);
                 assert!(
@@ -425,7 +462,10 @@ while :; do sleep 0.1; done
                 );
                 delegate.with(|controller| controller.machines.use_vm_data_directory(data.clone()));
                 unsafe { save_vm.performClick(None) };
-                assert_eq!(table.numberOfRows(), 1);
+                pump_until(&delegate, || {
+                    assert!(!has_visible_text("Docker check failed."));
+                    table.numberOfRows() == 1
+                });
                 let machine = crate::machine_store::load(&machine_path).unwrap().remove(0);
                 let target = machine.host().unwrap();
                 let mut previous = Vec::new();

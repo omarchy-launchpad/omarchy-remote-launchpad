@@ -148,6 +148,12 @@ enum Operation {
     WaitingForDesktop(Receiver<Result<(), String>>),
 }
 
+struct VmCreation {
+    machine: Machine,
+    started: Instant,
+    docker_check: Task<()>,
+}
+
 struct RuntimePreparation {
     installer: Receiver<Result<PathBuf, String>>,
     queued: HashMap<u16, Machine>,
@@ -196,11 +202,14 @@ pub struct Machines {
     editing: Option<NewMachine>,
     selection: isize,
     pending: Option<(Host, Operation)>,
+    vm_creation: Option<VmCreation>,
     vms: HashMap<u16, VmRun>,
     verified_access: HashMap<u16, String>,
     repair_agent: HashSet<u16>,
     runtime: Option<RuntimePreparation>,
     vm_data_directory: PathBuf,
+    #[cfg(test)]
+    docker_check_command: Option<Command>,
 }
 
 impl Machines {
@@ -406,11 +415,14 @@ impl Machines {
             editing: None,
             selection: -1,
             pending: None,
+            vm_creation: None,
             vms: HashMap::new(),
             verified_access: HashMap::new(),
             repair_agent: HashSet::new(),
             runtime: None,
             vm_data_directory: config::directory(),
+            #[cfg(test)]
+            docker_check_command: None,
         };
         machines.update_controls();
         if let Some(error) = &machines.load_error {
@@ -423,6 +435,12 @@ impl Machines {
     #[allow(dead_code, reason = "used by the standalone AppKit integration test")]
     pub fn use_vm_data_directory(&mut self, directory: PathBuf) {
         self.vm_data_directory = directory;
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code, reason = "used by the standalone AppKit integration test")]
+    pub fn use_docker_check_command(&mut self, command: Command) {
+        self.docker_check_command = Some(command);
     }
 
     #[cfg(test)]
@@ -522,11 +540,22 @@ impl Machines {
         let last = self.table.selectedRow();
         self.table.reloadData();
         if last >= 0 && last < self.table.numberOfRows() {
-            self.select(last as usize);
+            if self.vm_creation.is_some() {
+                self.table.selectRowIndexes_byExtendingSelection(
+                    &NSIndexSet::indexSetWithIndex(last as usize),
+                    false,
+                );
+            } else {
+                self.select(last as usize);
+            }
+        }
+        if self.vm_creation.is_some() {
+            self.selection = self.table.selectedRow();
         }
     }
 
     fn selection_changed(&mut self) {
+        self.vm_creation = None;
         self.confirming_removal = false;
         self.message(self.load_error.as_deref().unwrap_or(""));
         self.selection = self.table.selectedRow();
@@ -701,7 +730,7 @@ impl Machines {
     }
 
     pub fn begin_add(&mut self, kind: NewMachine) {
-        if self.pending.is_some() || self.load_error.is_some() {
+        if self.pending.is_some() || self.vm_creation.is_some() || self.load_error.is_some() {
             return;
         }
         self.details = true;
@@ -756,7 +785,7 @@ impl Machines {
     }
 
     pub fn show_list(&mut self) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.vm_creation.is_some() {
             return;
         }
         if self.confirming_removal {
@@ -777,74 +806,140 @@ impl Machines {
     }
 
     pub fn save_new(&mut self) {
+        if self.pending.is_some() || self.vm_creation.is_some() {
+            return;
+        }
         let Some(kind) = self.editing else {
             return;
         };
         self.input.validateEditing();
         let value = self.input.stringValue().to_string();
-        let credentials = if kind == NewMachine::Vm {
-            self.guest_user.validateEditing();
-            self.guest_password.validateEditing();
-            let user = self.guest_user.stringValue().to_string();
-            if !valid_guest_username(&user) {
-                self.message(
-                    "Enter a Linux guest username starting with a lowercase letter or underscore.",
-                );
-                return;
-            }
-            let mut password = self.guest_password.stringValue().to_string().into_bytes();
-            if password.len() > 256 || password.iter().any(|byte| b"\r\n\0".contains(byte)) {
-                password.fill(0);
-                self.message("Enter a guest password on one line, up to 256 bytes.");
-                return;
-            }
-            Some((user, password))
-        } else {
-            None
-        };
-        let mut saved = self.rows.ivars().borrow().saved.clone();
-        let machine = match kind {
-            NewMachine::Vm => {
-                machine_store::create_vm(&value, &saved, |port| self.vms.contains_key(&port))
-            }
-            NewMachine::Remote => match Host::parse(&value) {
-                Ok(host @ Host::Ssh(_)) => {
-                    if let Some(row) = saved.iter().position(|machine| machine.matches(&host)) {
-                        self.select(row);
-                        self.message("This SSH machine is already saved.");
-                        return;
-                    }
-                    Ok(Machine::from_host(&host))
-                }
-                _ => Err("Enter an SSH alias or user@host.".into()),
-            },
-        };
-        match machine.and_then(|mut machine| {
-            if let Some((username, _)) = &credentials
-                && let MachineConnection::Vm { user, .. } = &mut machine.connection
-            {
-                user.clone_from(username);
-            }
-            saved.push(machine.clone());
-            self.store(saved)?;
-            Ok(machine)
-        }) {
-            Ok(machine) => {
-                self.table.reloadData();
-                self.select((self.table.numberOfRows() - 1) as usize);
-                if let Some((_, password)) = credentials {
-                    self.prepare_new_vm(machine, password);
-                } else {
-                    self.message("Machine saved. Click Connect when SSH is ready.");
-                }
-            }
-            Err(error) => {
-                if let Some((_, mut password)) = credentials {
-                    password.fill(0);
-                }
+        if kind == NewMachine::Vm {
+            if let Err(error) = self.check_new_vm(&value) {
                 self.message(&error);
             }
+            return;
         }
+
+        let Ok(host @ Host::Ssh(_)) = Host::parse(&value) else {
+            self.message("Enter an SSH alias or user@host.");
+            return;
+        };
+        let duplicate = self
+            .rows
+            .ivars()
+            .borrow()
+            .saved
+            .iter()
+            .position(|machine| machine.matches(&host));
+        if let Some(row) = duplicate {
+            self.select(row);
+            self.message("This SSH machine is already saved.");
+        } else {
+            match self.save_machine(&Machine::from_host(&host)) {
+                Ok(()) => self.message("Machine saved. Click Connect when SSH is ready."),
+                Err(error) => self.message(&error),
+            }
+        }
+    }
+
+    fn check_new_vm(&mut self, name: &str) -> Result<(), String> {
+        self.guest_user.validateEditing();
+        self.guest_password.validateEditing();
+        let user = self.guest_user.stringValue().to_string();
+        if !valid_guest_username(&user) {
+            return Err(
+                "Enter a Linux guest username starting with a lowercase letter or underscore."
+                    .into(),
+            );
+        }
+        let mut password = self.guest_password.stringValue().to_string().into_bytes();
+        let valid = password.len() <= 256 && !password.iter().any(|byte| b"\r\n\0".contains(byte));
+        password.fill(0);
+        if !valid {
+            return Err("Enter a guest password on one line, up to 256 bytes.".into());
+        }
+        if !remote::can_install_agent() {
+            return Err(
+                "Automatic setup needs the bundled bridge agent or an x11-bridge source checkout."
+                    .into(),
+            );
+        }
+        let mut machine =
+            machine_store::create_vm(name, &self.rows.ivars().borrow().saved, |port| {
+                self.vms.contains_key(&port)
+            })?;
+        let MachineConnection::Vm { user: account, .. } = &mut machine.connection else {
+            unreachable!()
+        };
+        *account = user;
+        #[cfg(test)]
+        let command = match self.docker_check_command.take() {
+            Some(command) => command,
+            None => vm_run::docker_check_command()?,
+        };
+        #[cfg(not(test))]
+        let command = vm_run::docker_check_command()?;
+        let docker_check = Task::spawn(command, |mut stdout, _| {
+            io::copy(&mut stdout, &mut io::sink()).map(|_| ())
+        })?;
+        self.vm_creation = Some(VmCreation {
+            machine,
+            started: Instant::now(),
+            docker_check,
+        });
+        self.message("Checking Docker…");
+        self.update_controls();
+        Ok(())
+    }
+
+    fn poll_vm_creation(&mut self) {
+        let Some(creation) = &self.vm_creation else {
+            return;
+        };
+        let result = if let Some(result) = creation.docker_check.poll() {
+            result.map_err(|error| {
+                error
+                    .lines()
+                    .last()
+                    .and_then(|line| line.strip_prefix("prepare-vm-disk: "))
+                    .unwrap_or(
+                        "Make sure Docker Desktop or another local Linux Docker Engine is running.",
+                    )
+                    .to_owned()
+            })
+        } else if creation.started.elapsed() >= Duration::from_secs(15) {
+            Err("Docker did not respond. Check that Docker Desktop is running.".into())
+        } else {
+            return;
+        };
+        let creation = self.vm_creation.take().unwrap();
+        if let Err(detail) = result {
+            self.update_controls();
+            self.message(&format!("Docker check failed. {detail} Try again."));
+            self.window.makeFirstResponder(Some(&self.save));
+            return;
+        }
+
+        let mut password = self.guest_password.stringValue().to_string().into_bytes();
+        match self.save_machine(&creation.machine) {
+            Ok(()) => self.prepare_new_vm(creation.machine, password),
+            Err(error) => {
+                password.fill(0);
+                self.update_controls();
+                self.message(&error);
+                self.window.makeFirstResponder(Some(&self.save));
+            }
+        }
+    }
+
+    fn save_machine(&mut self, machine: &Machine) -> Result<(), String> {
+        let mut saved = self.rows.ivars().borrow().saved.clone();
+        saved.push(machine.clone());
+        self.store(saved)?;
+        self.table.reloadData();
+        self.select((self.table.numberOfRows() - 1) as usize);
+        Ok(())
     }
 
     fn prepare_new_vm(&mut self, machine: Machine, mut password: Vec<u8>) {
@@ -1157,6 +1252,7 @@ impl Machines {
         if !self.vms.is_empty() {
             self.poll_vms();
         }
+        self.poll_vm_creation();
         let (host, operation) = self.pending.as_ref()?;
         let result = match operation {
             Operation::Checking(check) => check.poll()?,
@@ -1456,7 +1552,7 @@ impl Machines {
     }
 
     fn update_controls(&self) {
-        let idle = self.pending.is_none();
+        let idle = self.pending.is_none() && self.vm_creation.is_none();
         let selected = self.selected();
         let editing = self.editing.is_some();
         let show_details = self.details || editing;
