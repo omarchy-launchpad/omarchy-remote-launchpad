@@ -286,6 +286,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "x11-bridge-protocol"
 version = "0.1.0"
+source = "git+https://github.com/omarchy-launchpad/x11-bridge.git?rev=4bc0f360a11a11f435c3f281403140e6b94c3d2f#4bc0f360a11a11f435c3f281403140e6b94c3d2f"
 
 [[package]]
 name = "zmij"

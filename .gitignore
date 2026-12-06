@@ -31,3 +31,4 @@ dist/
 /errors.txt
 
 /omarchy-launchpad.machines.json
+/.cargo/

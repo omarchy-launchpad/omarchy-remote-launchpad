@@ -41,7 +41,11 @@ jobs:
 
       - name: Read bridge revision
         id: bridge
-        run: echo "rev=$(cat omarchy-remote-launchpad/.github/x11-bridge-rev)" >> "$GITHUB_OUTPUT"
+        # Cargo.lock pins the bridge protocol; build the agent from the same commit.
+        run: |
+          rev=$(sed -n 's|^source = "git+https://github.com/omarchy-launchpad/x11-bridge.git?rev=.*#\(.*\)"$|\1|p' omarchy-remote-launchpad/Cargo.lock)
+          test -n "$rev" || { echo "x11-bridge-protocol git source not found in Cargo.lock" >&2; exit 1; }
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
 
       - name: Check out pinned x11-bridge
         uses: actions/checkout@v4
@@ -100,15 +104,6 @@ jobs:
           fi
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "bridge_rev=$(cat .github/x11-bridge-rev)" >> "$GITHUB_OUTPUT"
-
-      # Cargo.toml deliberately uses ../x11-bridge, matching the local checkout layout.
-      - name: Check out pinned x11-bridge
-        uses: actions/checkout@v4
-        with:
-          repository: omarchy-launchpad/x11-bridge
-          ref: ${{ steps.release.outputs.bridge_rev }}
-          path: x11-bridge
 
       - uses: dtolnay/rust-toolchain@stable
         with:

@@ -6,7 +6,7 @@ description = "Native macOS launcher for seamless remote X11 applications over S
 license = "MIT"
 
 [dependencies]
-x11-bridge-protocol = { path = "../x11-bridge/crates/protocol" }
+x11-bridge-protocol = { git = "https://github.com/omarchy-launchpad/x11-bridge.git", rev = "4bc0f360a11a11f435c3f281403140e6b94c3d2f" }
 
 [[bin]]
 name = "omarchy-launchpad"
