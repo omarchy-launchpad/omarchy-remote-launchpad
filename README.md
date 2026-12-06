@@ -19,6 +19,12 @@ Currently the only supported *client* is OSX with 2 modes of running
 - Remote: A preconfigured SSH enabled Omarchy instance (and sufficient access)
 - Virtual Machine: An Omarchy instance running locally on your Mac
 
+## Install
+
+Download the `.dmg` from [Releases](https://github.com/omarchy-launchpad/omarchy-remote-launchpad/releases), open it and drag `omarchy-launchpad.app` to Applications. Stable releases are tagged `v*`. The `nightly` and `bleeding-edge` releases track `main`.
+
+## Getting started
+
 Start Docker Desktop, then choose **Set up Omarchy** on first launch. If you already have a saved machine, choose **Create VM** in **Manage Machines**. Keep the suggested settings and choose **Create and start VM**. Launchpad prepares the disk, starts Omarchy in the background, installs the bridge agent, and loads your apps without a guest sign-in on first boot. Use **Start VM** to boot a saved virtual machine in the background.
 
 X11 and Xwayland apps open in individual macOS windows. Launchpad gives Google Chrome and Omarchy web apps that use Chrome separate X11 profiles. Omarchy Terminal opens the guest shell in macOS Terminal over SSH. Apps that require native Wayland still need Wayland window streaming.
@@ -28,6 +34,27 @@ On a connected VM, choose **Install apps…** to open Omarchy Terminal. After in
 You can supply a guest password for later sign-ins and `sudo`. If you leave it blank, Launchpad generates one and saves it in the owner-only file `~/Library/Application Support/omarchy-launchpad/VMs/<workspace-id>/shell/guest-password`.
 
 In **Manage Machines**, **Remove** stops the selected VM and deletes its disk files. If that VM was active, it also clears the current selection.
+
+## Build from source
+
+You need Rust (stable, via [rustup](https://rustup.rs)) and the Xcode command line tools.
+
+```sh
+git clone https://github.com/omarchy-launchpad/omarchy-remote-launchpad.git
+cd omarchy-remote-launchpad
+make run     # build dist/omarchy-launchpad.app and open it
+make check   # rustfmt and clippy
+make test
+```
+
+A source build does not bundle the Linux bridge agent. To build the agent, or to run `make dev` and `scripts/test-native`, clone [x11-bridge](https://github.com/omarchy-launchpad/x11-bridge) next to this repository as `../x11-bridge`. `Cargo.toml` pins `x11-bridge-protocol` to a git revision, so to build against your local protocol changes add this to `.cargo/config.toml`:
+
+```toml
+[patch."https://github.com/omarchy-launchpad/x11-bridge.git"]
+x11-bridge-protocol = { path = "../x11-bridge/crates/protocol" }
+```
+
+The override changes `Cargo.lock`, so the `--locked` targets (`make check`, `make test`, `make build`) fail until you remove it.
 
 ## On the Horizon
 
