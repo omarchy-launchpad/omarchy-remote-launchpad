@@ -345,10 +345,13 @@ mod tests {
         let (lock, cached) = prepare_factory(&helper, &first).unwrap().unwrap();
         assert!(cached);
         assert!(prepare_factory(&helper, &second).unwrap().is_none());
-        drop(lock);
+        // A parallel test can fork before close-on-exec takes effect.
+        lock.unlock().unwrap();
         fs::remove_dir_all(&legacy).unwrap();
         fs::remove_dir_all(&first).unwrap();
-        assert!(prepare_factory(&helper, &second).unwrap().unwrap().1);
+        let (lock, cached) = prepare_factory(&helper, &second).unwrap().unwrap();
+        assert!(cached);
+        lock.unlock().unwrap();
         let second_cache = second.join(FACTORY_DIRECTORY);
         assert_eq!(fs::read(second_cache.join(image)).unwrap(), b"image");
 
