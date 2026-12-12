@@ -6,7 +6,7 @@ use super::{
 use crate::{
     config::Host,
     machine_store::{self, MachineConnection},
-    remote::{self, App, Task},
+    remote::{self, App, Catalogue, Task},
     vm_run::{self, VmRun},
 };
 use objc2::DefinedClass;
@@ -15,25 +15,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct CatalogueCheck(Instant, Task<Vec<App>>);
+pub struct CatalogueCheck(Catalogue);
 
 impl CatalogueCheck {
     pub fn start(host: &Host) -> Result<Self, String> {
-        Ok(Self(Instant::now(), remote::catalogue(host)?))
+        Ok(Self(Catalogue::start(host)?))
     }
 
-    pub fn poll(&self) -> Option<Result<usize, String>> {
-        if let Some(result) = self.1.poll() {
-            return Some(result.and_then(|apps| {
+    pub fn poll(&mut self) -> Option<Result<Vec<App>, String>> {
+        self.0.poll().map(|result| {
+            result.and_then(|apps| {
                 if apps.is_empty() {
                     Err("No desktop apps found. Log in to Omarchy and try again.".into())
                 } else {
-                    Ok(apps.len())
+                    Ok(apps)
                 }
-            }));
-        }
-        (self.0.elapsed() >= Duration::from_secs(30))
-            .then(|| Err("Timed out reading desktop apps.".into()))
+            })
+        })
     }
 }
 
@@ -123,7 +121,7 @@ impl Machines {
         }
     }
 
-    pub fn tick(&mut self) -> Option<Host> {
+    pub fn tick(&mut self) -> Option<(Host, Vec<App>)> {
         if self.table.selectedRow() != self.selection {
             self.selection_changed();
         }
@@ -136,7 +134,12 @@ impl Machines {
         }
         let (host, operation) = self.pending.as_ref()?;
         let result = match operation {
-            Operation::Checking(check) => check.poll()?,
+            Operation::Checking(_) => {
+                let Some((_, Operation::Checking(check))) = self.pending.as_mut() else {
+                    unreachable!()
+                };
+                check.poll()?
+            }
             Operation::PreparingVm(provision) => {
                 if let Some(line) = provision.progress.try_iter().last() {
                     self.message(&line);
@@ -203,22 +206,23 @@ impl Machines {
             }
         };
         let (host, operation) = self.pending.take().expect("polled pending machine");
-        match result.and_then(|count| {
+        match result.and_then(|apps| {
             host.save_to(&self.target_path)
                 .map_err(|error| format!("Could not select this machine. {error}"))?;
-            Ok(count)
+            Ok(apps)
         }) {
-            Ok(count) => {
+            Ok(apps) => {
                 if let Host::LocalVm { port, user, .. } = &host {
                     self.verified_access.insert(*port, user.clone());
                     self.repair_agent.remove(port);
                 }
                 self.update_controls();
                 self.message(&format!(
-                    "Connected to {}. Found {count} desktop apps.",
-                    host.name()
+                    "Connected to {}. Found {} desktop apps.",
+                    host.name(),
+                    apps.len()
                 ));
-                Some(host)
+                Some((host, apps))
             }
             Err(mut error) => {
                 if let Host::LocalVm { port, .. } = &host {
@@ -263,6 +267,10 @@ impl Machines {
                     }
                     (Host::Ssh(_), _) => " Check SSH key login and host trust in Terminal.",
                 };
+                eprintln!(
+                    "omarchy-launchpad: Connect to {} failed. {error}",
+                    host.name()
+                );
                 self.message(&format!("{error}{help}"));
                 None
             }

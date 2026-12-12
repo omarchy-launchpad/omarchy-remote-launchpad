@@ -105,9 +105,16 @@ fn read_reply<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> io::
 
 fn exchange<T: Send + 'static>(
     host: &Host,
+    check_desktop: bool,
     work: impl FnOnce(&mut Control) -> io::Result<T> + Send + 'static,
 ) -> Result<Task<T>, String> {
     let mut command = host.ssh_command();
+    let desktop_check = if check_desktop && matches!(host, Host::LocalVm { .. }) {
+        command.env("LC_ALL", "C");
+        super::VM_XWAYLAND_CHECK
+    } else {
+        ""
+    };
     command.arg(format!(
         r#"set -eu
 server="$HOME/.local/bin/launchpad-server-{}"
@@ -115,7 +122,7 @@ if [ ! -x "$server" ]; then
     echo 'Install the guest server using Set up access in Launchpad, or disable guest server mode.' >&2
     exit 1
 fi
-exec "$server" connect"#,
+{desktop_check}exec "$server" connect"#,
         revision()
     ));
     Task::spawn(command, move |stdout, stdin| {
@@ -138,7 +145,7 @@ struct Catalogue {
 }
 
 pub(super) fn catalogue(host: &Host) -> Result<Task<Vec<App>>, String> {
-    exchange(host, |control| {
+    exchange(host, true, |control| {
         control.hello(&["list_apps"])?;
         let catalogue: Catalogue = control.request(json!({"op": "list_apps"}))?;
         catalogue
@@ -203,7 +210,7 @@ pub(crate) fn attach(
     previous: Option<Target>,
 ) -> Result<Task<Attachment>, String> {
     let id = app.id.clone();
-    exchange(host, move |control| {
+    exchange(host, false, move |control| {
         let hello = control.hello(&["snapshot", "launch", "resolve_attach", "input"])?;
         let snapshot: Snapshot = control.request(json!({"op": "snapshot"}))?;
         snapshot.validate()?;
@@ -275,7 +282,7 @@ impl Attachment {
 }
 
 pub(crate) fn hold(host: &Host, target: Target) -> Result<Task<()>, String> {
-    exchange(host, move |control| {
+    exchange(host, false, move |control| {
         let hello = control.hello(&["snapshot"])?;
         if hello.generation != target.generation {
             return Err(io::Error::other("Guest server restarted."));
@@ -291,7 +298,7 @@ pub(crate) fn hold(host: &Host, target: Target) -> Result<Task<()>, String> {
 }
 
 pub(crate) fn close(host: &Host, target: Target) -> Result<Task<()>, String> {
-    exchange(host, move |control| {
+    exchange(host, false, move |control| {
         let hello = control.hello(&["close"])?;
         if hello.generation != target.generation {
             return Err(io::Error::other(

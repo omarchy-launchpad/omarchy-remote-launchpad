@@ -25,6 +25,15 @@ pub fn token() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+const VM_XWAYLAND_CHECK: &str = r#"extensions=$(timeout 5s systemd-run --user --pipe --wait --quiet xdpyinfo -queryExtensions) || {
+    echo 'Omarchy Xwayland is not ready.' >&2
+    exit 75
+}
+for ext in Composite DAMAGE X-Resource XTEST; do
+    printf '%s\n' "$extensions" | grep -qw "$ext" || { echo "Missing Xwayland extension: $ext" >&2; exit 1; }
+done
+"#;
+
 fn ssh(p: &Host, args: &[&str]) -> Command {
     ssh_with_display(p, args, None)
 }
@@ -44,14 +53,7 @@ fn ssh_with_display(p: &Host, args: &[&str], display: Option<(u32, u32)>) -> Com
         ),
     };
     if matches!(p, Host::LocalVm { .. }) && args == ["list"] {
-        remote.push_str(r#"extensions=$(systemd-run --user --pipe --wait --quiet xdpyinfo -queryExtensions) || {
-    echo 'Log in to the Omarchy desktop and try again.' >&2
-    exit 1
-}
-for ext in Composite DAMAGE X-Resource XTEST; do
-    printf '%s\n' "$extensions" | grep -qw "$ext" || { echo "Missing Xwayland extension: $ext" >&2; exit 1; }
-done
-"#);
+        remote.push_str(VM_XWAYLAND_CHECK);
     }
     if matches!(p, Host::LocalVm { .. }) && matches!(args[0], "open" | "attach-app") {
         remote.push_str("exec /usr/bin/python3 -c");
@@ -85,7 +87,30 @@ pub(crate) fn push_shell_arg(command: &mut String, arg: &str) {
 
 pub struct Task<T> {
     child: Arc<Mutex<Child>>,
-    done: Receiver<Result<T, String>>,
+    done: Receiver<Result<T, TaskFailure>>,
+}
+
+struct TaskFailure {
+    message: String,
+    exit_code: Option<i32>,
+}
+
+impl TaskFailure {
+    fn vm_is_starting(&self) -> bool {
+        match self.exit_code {
+            Some(75) => true, // The guest's Xwayland probe is still failing.
+            // The guest RPC reader can see EOF and stop SSH before it exits.
+            Some(255) | None => self.message.lines().any(|line| {
+                line.ends_with("Omarchy Xwayland is not ready.")
+                    || line.contains("Connection refused")
+                    || line.contains("Connection timed out")
+                    || line.contains("Operation timed out")
+                    || line.contains("Connection reset")
+                    || line.contains("Connection closed by ")
+            }),
+            _ => false,
+        }
+    }
 }
 
 impl<T: Send + 'static> Task<T> {
@@ -134,6 +159,7 @@ impl<T: Send + 'static> Task<T> {
                 thread::sleep(Duration::from_millis(20));
             };
             let detail = errors.join().unwrap_or_default();
+            let exit_code = status.as_ref().ok().and_then(|status| (*status)?.code());
             let value = match (result, status) {
                 (Ok(value), Ok(Some(status))) if status.success() => Ok(value),
                 (Err(e), _) => Err(format!("{e} {detail}").trim().to_owned()),
@@ -145,18 +171,24 @@ impl<T: Send + 'static> Task<T> {
                     detail
                 }),
             };
-            let _ = tx.send(value);
+            let _ = tx.send(value.map_err(|message| TaskFailure { message, exit_code }));
         });
         Ok(Self { child, done })
     }
 
     pub fn poll(&self) -> Option<Result<T, String>> {
+        self.poll_result()
+            .map(|result| result.map_err(|error| error.message))
+    }
+
+    fn poll_result(&self) -> Option<Result<T, TaskFailure>> {
         match self.done.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err("SSH worker stopped unexpectedly.".into()))
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(TaskFailure {
+                message: "SSH worker stopped unexpectedly.".into(),
+                exit_code: None,
+            })),
         }
     }
 }
@@ -180,6 +212,13 @@ pub struct Reachability {
 }
 
 impl Reachability {
+    const INTERVAL: Duration = Duration::from_secs(5);
+
+    pub fn confirm(&mut self) {
+        self.state = Connection::Online;
+        self.next_probe = Instant::now() + Self::INTERVAL;
+    }
+
     pub fn new() -> Self {
         Self {
             state: Connection::Checking,
@@ -193,7 +232,6 @@ impl Reachability {
     }
 
     pub fn tick(&mut self, host: &Host) -> Connection {
-        const INTERVAL: Duration = Duration::from_secs(5);
         const TIMEOUT: Duration = Duration::from_secs(3);
         let now = Instant::now();
         if let Some((started, task)) = &self.probe {
@@ -210,7 +248,7 @@ impl Reachability {
             }
         }
         if self.probe.is_none() && now >= self.next_probe {
-            self.next_probe = now + INTERVAL;
+            self.next_probe = now + Self::INTERVAL;
             match Task::spawn(host.reachability_command(), |mut out, _in| {
                 io::copy(&mut out, &mut io::sink())?;
                 Ok(())
@@ -261,12 +299,84 @@ fn desktop_entry(id: &str, name: &str) -> io::Result<App> {
     })
 }
 
-pub fn catalogue(p: &Host) -> Result<Task<Vec<App>>, String> {
+pub fn catalogue(host: &Host) -> Result<Task<Vec<App>>, String> {
     #[cfg(target_os = "macos")]
     if guest_server::enabled() {
-        return guest_server::catalogue(p);
+        return guest_server::catalogue(host);
     }
-    Task::spawn(ssh(p, &["list"]), |stdout, _stdin| read_apps(stdout))
+    let mut command = ssh(host, &["list"]);
+    if matches!(host, Host::LocalVm { .. }) {
+        // Keep the local OpenSSH diagnostics used for retry detection consistent.
+        command.env("LC_ALL", "C");
+    }
+    Task::spawn(command, |stdout, _stdin| read_apps(stdout))
+}
+
+pub struct Catalogue {
+    host: Host,
+    started: Instant,
+    next_attempt: Instant,
+    task: Option<Task<Vec<App>>>,
+    waiting_for_vm: bool,
+}
+
+impl Catalogue {
+    pub fn start(host: &Host) -> Result<Self, String> {
+        let started = Instant::now();
+        Ok(Self {
+            host: host.clone(),
+            started,
+            next_attempt: started,
+            task: Some(catalogue(host)?),
+            waiting_for_vm: false,
+        })
+    }
+
+    pub fn poll(&mut self) -> Option<Result<Vec<App>, String>> {
+        let now = Instant::now();
+        let vm = matches!(self.host, Host::LocalVm { .. });
+        if now - self.started >= Duration::from_secs(if vm { 60 } else { 30 }) {
+            self.task = None;
+            return Some(Err(if vm && self.waiting_for_vm {
+                "Timed out waiting for Omarchy's SSH service and desktop. Sign in to Omarchy if needed and try again.".into()
+            } else {
+                "Timed out reading desktop apps.".into()
+            }));
+        }
+        if let Some(task) = &self.task {
+            let result = task.poll_result()?;
+            self.task = None;
+            match result {
+                Err(error) if vm && error.vm_is_starting() => {
+                    if !self.waiting_for_vm {
+                        eprintln!(
+                            "[vm-connect] Waiting for SSH and Xwayland on {}.",
+                            self.host.name()
+                        );
+                    }
+                    self.waiting_for_vm = true;
+                    self.next_attempt = now + Duration::from_secs(1);
+                }
+                result => {
+                    if self.waiting_for_vm {
+                        let elapsed = self.started.elapsed().as_secs_f32();
+                        let outcome = if result.is_ok() { "ready" } else { "failed" };
+                        eprintln!(
+                            "[vm-connect] Catalogue {outcome} on {} after {elapsed:.1}s.",
+                            self.host.name()
+                        );
+                    }
+                    return Some(result.map_err(|error| error.message));
+                }
+            }
+        } else if now >= self.next_attempt {
+            match catalogue(&self.host) {
+                Ok(task) => self.task = Some(task),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        None
+    }
 }
 
 pub fn resource(name: &str) -> Option<std::path::PathBuf> {

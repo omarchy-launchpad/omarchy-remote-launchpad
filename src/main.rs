@@ -77,10 +77,10 @@ fn check_target(action: &str) -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
     }
-    let check = machines::CatalogueCheck::start(&host)?;
+    let mut check = machines::CatalogueCheck::start(&host)?;
     let count = loop {
         if let Some(result) = check.poll() {
-            break result?;
+            break result?.len();
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     };

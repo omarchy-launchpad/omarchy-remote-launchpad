@@ -1,7 +1,7 @@
 use crate::{
     config::Host,
     dock_apps::icon_image,
-    remote::{self, App, Task},
+    remote::{self, App, Catalogue, Task},
 };
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send,
@@ -219,7 +219,7 @@ pub struct Launcher {
     table: Retained<NSTableView>,
     rows: Retained<Rows>,
     status: Retained<NSTextField>,
-    task: Option<Task<Vec<App>>>,
+    task: Option<Catalogue>,
     icons: Option<(Instant, Task<remote::Icons>)>,
     apps: Vec<App>,
     query: String,
@@ -388,7 +388,7 @@ impl Launcher {
         let Some(host) = &self.host else {
             return;
         };
-        match remote::catalogue(host) {
+        match Catalogue::start(host) {
             Ok(task) => {
                 self.task = Some(task);
                 self.set_status("Reading installed apps…");
@@ -414,22 +414,29 @@ impl Launcher {
             self.table.scrollRowToVisible(row);
         }
     }
+    pub fn waiting_for_vm_catalogue(&self) -> bool {
+        matches!(self.host, Some(Host::LocalVm { .. }))
+            && (self.task.is_some() || self.icons.is_some())
+    }
+
+    pub fn set_apps(&mut self, apps: Vec<App>) {
+        self.apps = apps;
+        self.icons = self
+            .host
+            .as_ref()
+            .filter(|_| !self.apps.is_empty())
+            .and_then(|host| remote::icons(host, &self.apps).ok())
+            .map(|task| (Instant::now() + Duration::from_secs(3), task));
+        if self.icons.is_none() {
+            self.filter();
+        }
+    }
+
     pub fn tick(&mut self) {
-        if let Some(result) = self.task.as_ref().and_then(Task::poll) {
+        if let Some(result) = self.task.as_mut().and_then(Catalogue::poll) {
             self.task = None;
             match result {
-                Ok(apps) => {
-                    self.apps = apps;
-                    self.icons = self
-                        .host
-                        .as_ref()
-                        .filter(|_| !self.apps.is_empty())
-                        .and_then(|host| remote::icons(host, &self.apps).ok())
-                        .map(|task| (Instant::now() + Duration::from_secs(3), task));
-                    if self.icons.is_none() {
-                        self.filter();
-                    }
-                }
+                Ok(apps) => self.set_apps(apps),
                 Err(e) => self.error(&e),
             }
         }

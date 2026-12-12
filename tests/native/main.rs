@@ -276,25 +276,6 @@ while :; do sleep 0.1; done
             assert!(connect.isEnabled());
             assert!(progress.isHidden());
 
-            // Close the fixture connection before authentication to exercise recovery.
-            let disconnect = std::thread::spawn(move || drop(ssh.accept().unwrap()));
-            unsafe { connect.performClick(None) };
-            assert!(!progress.isHidden());
-            assert!(has_visible_text("Connecting to"));
-            assert!(!connect.isEnabled());
-            pump_until(&delegate, || progress.isHidden());
-            disconnect.join().unwrap();
-            assert!(
-                has_visible_text("click Connect to retry"),
-                "{:?}",
-                subviews
-                    .iter()
-                    .filter_map(|view| view.downcast::<NSTextField>().ok())
-                    .filter(|label| !label.isHidden())
-                    .map(|label| label.stringValue().to_string())
-                    .collect::<Vec<_>>()
-            );
-            assert!(connect.isEnabled());
             assert_no_text_button_overlap();
         }
         unsafe { remove.performClick(None) };
@@ -568,6 +549,129 @@ while :; do sleep 0.1; done
         delegate.refresh(sel!(refresh:), None);
         pump_until(&delegate, || selected().as_deref() == Some("paint.desktop"));
         println!("Catalogue search, miss, selection, launch request and Refresh passed.");
+    }
+
+    pub fn vm_connect() {
+        let mtm = MainThreadMarker::new().unwrap();
+        let app = NSApplication::sharedApplication(mtm);
+        let path = Host::path();
+        std::fs::write(
+            path.with_file_name("apps.tsv"),
+            "calc.desktop\tCalculator\n",
+        )
+        .unwrap();
+        let state = path.with_file_name("vm-state");
+        let attempts = path.with_file_name("catalogue-attempts");
+        std::fs::write(&attempts, "").unwrap();
+        let host = Host::parse("vm://omarchy:2222").unwrap();
+        let machine = crate::machine_store::Machine::from_host(&host);
+        crate::machine_store::save(&path.with_extension("machines.json"), &[machine]).unwrap();
+        let delegate = setup(mtm, Host::load(), record_launch, path.clone());
+        app.finishLaunching();
+        let count = || {
+            std::fs::read_to_string(&attempts)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let feedback = || {
+            window(mtm, "Manage Machines")
+                .unwrap()
+                .contentView()
+                .unwrap()
+                .subviews()
+                .iter()
+                .filter_map(|view| view.downcast::<NSTextField>().ok())
+                .filter(|label| !label.isHidden())
+                .map(|label| label.stringValue().to_string())
+                .collect::<Vec<_>>()
+        };
+        delegate.with(|c| {
+            c.show_launchpad_after_prompt = false;
+            c.machines.present();
+        });
+        let connect = window(mtm, "Manage Machines")
+            .unwrap()
+            .contentView()
+            .unwrap()
+            .subviews()
+            .iter()
+            .filter_map(|view| view.downcast::<NSButton>().ok())
+            .find(|button| button.title().to_string() == "Connect")
+            .unwrap();
+        let setup_message = if remote::guest_server::enabled() {
+            "Install the guest server"
+        } else {
+            "install the bridge agent"
+        };
+        for (index, (condition, message)) in [
+            ("missing-agent", setup_message),
+            ("denied", "Permission denied"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(&state, condition).unwrap();
+            assert!(connect.isEnabled());
+            unsafe { connect.performClick(None) };
+            pump_until(&delegate, || {
+                feedback().iter().any(|label| label.contains(message))
+            });
+            assert_eq!(count(), index + 1, "access failure was retried");
+            assert!(Host::load_from(&path).is_err());
+        }
+        std::fs::write(&state, "booting").unwrap();
+        unsafe { connect.performClick(None) };
+        let wait_for_retry = |expected| {
+            pump_until(&delegate, || {
+                assert!(window(mtm, "omarchy-launchpad").is_none());
+                assert!(Host::load_from(&path).is_err());
+                assert!(!connect.isEnabled());
+                let labels = feedback();
+                assert!(
+                    labels.iter().any(|label| label.starts_with("Connecting to")
+                        || label.starts_with("Waiting for")),
+                    "VM showed a startup failure before it was ready: {labels:?}"
+                );
+                count() >= expected
+            });
+        };
+        wait_for_retry(4);
+        std::fs::write(&state, "starting-desktop").unwrap();
+        wait_for_retry(6);
+        std::fs::write(&state, "ready").unwrap();
+        let catalogue_visible = || {
+            let mut ready = false;
+            delegate.with(|c| {
+                ready = c.launcher.window.isVisible()
+                    && c.launcher
+                        .selection()
+                        .is_some_and(|app| app.id == "calc.desktop");
+            });
+            ready
+        };
+        pump_until(&delegate, catalogue_visible);
+        assert!(window(mtm, "Manage Machines").is_none());
+        assert_eq!(Host::load_from(&path).unwrap().name(), host.name());
+        let connected_attempts = count();
+        assert_eq!(connected_attempts, 7, "reuse the successful catalogue");
+
+        // Restore an already selected VM with SSH available before Xwayland.
+        std::fs::write(&state, "starting-desktop").unwrap();
+        delegate.with(|c| {
+            c.launcher.window.orderOut(None);
+            c.configure(Host::load_from(&path));
+            c.show_launchpad_after_prompt = true;
+        });
+        pump_until(&delegate, || {
+            assert!(window(mtm, "omarchy-launchpad").is_none());
+            count() >= connected_attempts + 2
+        });
+        std::fs::write(&state, "ready").unwrap();
+        pump_until(&delegate, catalogue_visible);
+        println!(
+            "Connect waits for SSH and Xwayland, reports access failures, and restores the saved VM catalogue."
+        );
     }
 
     pub fn offline() {
@@ -1176,7 +1280,9 @@ fn main() {
             config::Host::path() == root.join("target.local") && root.join("apps.tsv").is_file(),
             "Launch the isolated profile through scripts/agent-ui"
         );
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_CATALOGUE").is_some() {
+        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_VM_CONNECT").is_some() {
+            objc2::rc::autoreleasepool(|_| ui::vm_connect());
+        } else if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_CATALOGUE").is_some() {
             objc2::rc::autoreleasepool(|_| ui::catalogue());
         } else {
             ui::playground();

@@ -201,11 +201,16 @@ impl Controller {
     }
 
     fn can_show_launchpad(&self) -> bool {
-        self.launcher.host.is_none() || self.reachability.state() == Connection::Online
+        self.launcher.host.is_none()
+            || (self.reachability.state() == Connection::Online
+                && !self.launcher.waiting_for_vm_catalogue())
     }
 
     fn show_launchpad(&mut self) {
         if !self.can_show_launchpad() {
+            if self.launcher.waiting_for_vm_catalogue() {
+                self.show_launchpad_after_prompt = true;
+            }
             return;
         }
         self.lock_prompt.dismiss();
@@ -243,10 +248,17 @@ impl Controller {
     }
 
     fn tick(&mut self, mtm: MainThreadMarker) {
-        if let Some(host) = self.machines.tick() {
-            let show_catalogue =
-                self.launcher.host.is_none() || matches!(host, Host::LocalVm { .. });
+        if let Some((host, apps)) = self.machines.tick() {
+            let is_vm = matches!(host, Host::LocalVm { .. });
+            let show_catalogue = self.launcher.host.is_none() || is_vm;
             self.configure(Ok(host));
+            if is_vm {
+                self.reachability.confirm();
+                self.status_menu
+                    .update(self.launcher.host.as_ref(), Connection::Online);
+                self.launcher.set_install_available(true);
+                self.launcher.set_apps(apps);
+            }
             if show_catalogue {
                 self.machines.dismiss();
                 self.show_launchpad_after_prompt = true;
