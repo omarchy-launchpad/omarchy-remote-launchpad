@@ -5,7 +5,7 @@ use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, 
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
 use serde_json::json;
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs, io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
@@ -14,6 +14,7 @@ use std::{
 
 const EXECUTABLE: &str = "remote-viewer";
 const METADATA: &str = "Contents/Resources/desktop-entry.json";
+const GUEST_MARKER: &str = "Contents/Resources/guest-server-marker";
 const APP_ICON: &str = "Contents/Resources/App.png";
 const DOCK_ICON: &str = "Contents/Resources/App.icns";
 const LOCALIZED_INFO: &str = "Contents/Resources/en.lproj/InfoPlist.strings";
@@ -74,7 +75,13 @@ pub fn open(host: &Host, app: &App) -> Result<(), String> {
         .map_err(|e| format!("Could not open {}: {e}", app.name))
 }
 
-pub fn entry() -> Option<Result<(Host, App), String>> {
+pub(crate) struct Entry {
+    pub(crate) host: Host,
+    pub(crate) app: App,
+    pub(crate) guest_server: bool,
+}
+
+pub fn entry() -> Option<Result<Entry, String>> {
     let exe = std::env::current_exe().ok()?;
     if exe.file_name()? != EXECUTABLE {
         return None;
@@ -82,9 +89,11 @@ pub fn entry() -> Option<Result<(Host, App), String>> {
     Some((|| {
         let bundle = exe.ancestors().nth(3).ok_or("Missing viewer bundle")?;
         let (host, id, name, _) = read_metadata(bundle).map_err(|e| e.to_string())?;
-        Ok((
-            Host::parse(&host)?,
-            App {
+        let guest_server = fs::read(bundle.join(GUEST_MARKER))
+            .is_ok_and(|marker| Path::new(OsStr::from_bytes(&marker)).is_file());
+        Ok(Entry {
+            host: Host::parse(&host)?,
+            app: App {
                 id,
                 name,
                 icon: fs::read(bundle.join(DOCK_ICON))
@@ -92,7 +101,8 @@ pub fn entry() -> Option<Result<(Host, App), String>> {
                     .ok()
                     .map(Into::into),
             },
-        ))
+            guest_server,
+        })
     })())
 }
 
@@ -127,12 +137,15 @@ pub(crate) fn prepare(root: &Path, source: &Path, host: &Host, app: &App) -> io:
         source_meta.mtime(),
         source_meta.mtime_nsec()
     );
+    let marker = std::path::absolute(crate::remote::guest_server::marker())?;
     match read_metadata(&bundle) {
         Ok((saved_host, saved_id, name, saved_revision)) => {
             if saved_host != host.name() || saved_id != app.id {
                 return Err(io::Error::other("Remote app bundle ID collision"));
             }
             if saved_revision == revision
+                && fs::read(bundle.join(GUEST_MARKER)).ok().as_deref()
+                    == Some(marker.as_os_str().as_bytes())
                 && name == app.name
                 && app
                     .icon
@@ -162,6 +175,10 @@ pub(crate) fn prepare(root: &Path, source: &Path, host: &Host, app: &App) -> io:
         fs::write(
             staged_bundle.join(METADATA),
             serde_json::to_vec(&(host.name(), &app.id, &app.name, revision))?,
+        )?;
+        fs::write(
+            staged_bundle.join(GUEST_MARKER),
+            marker.as_os_str().as_bytes(),
         )?;
         // macOS uses the localized display name when the base name matches the
         // bundle filename. The filename stays stable so existing Dock pins work.

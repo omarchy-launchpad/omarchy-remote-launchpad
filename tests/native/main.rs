@@ -57,6 +57,7 @@ mod ui {
                 sessions.push(crate::viewer_app::Session::start(
                     host.clone(),
                     app.clone(),
+                    remote::guest_server::enabled(),
                 )?);
             }
             Ok(())
@@ -757,6 +758,134 @@ while :; do sleep 0.1; done
             view.mouseMoved(&e);
         }
     }
+    pub fn guest_server_fixture(bundle: &std::path::Path) {
+        use omarchy_launchpad::messages::Input;
+        use remote::guest_server as guest;
+
+        fn wait<T: Send + 'static>(task: remote::Task<T>) -> Result<T, String> {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some(result) = task.poll() {
+                    return result;
+                }
+                assert!(Instant::now() < deadline, "guest control task stalled");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn await_pixel(stream: &remote::WindowStream, expected: [u8; 4]) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let update = stream.poll().unwrap().expect("stream ended before frame");
+                if let Some((_, _, pixels)) = update.frame
+                    && pixels.starts_with(&expected)
+                {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "guest frame never matched {expected:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let host = Host::load().unwrap();
+        wait(remote::install_linux_bundle(&host, bundle, Some(guest::revision())).unwrap())
+            .unwrap();
+        let app = wait(remote::catalogue(&host).unwrap())
+            .unwrap()
+            .into_iter()
+            .find(|app| app.id == "omarchy-launchpad-fixture.desktop")
+            .unwrap();
+        let first = wait(guest::attach(&host, &app, None).unwrap()).unwrap();
+        let old_target = first.target.clone();
+        let stream = first.stream(&host).unwrap();
+        await_pixel(&stream, [255, 0, 0, 255]);
+        stream.send_input(vec![
+            Input::Key {
+                keysym: 97,
+                pressed: true,
+            },
+            Input::Key {
+                keysym: 97,
+                pressed: false,
+            },
+        ]);
+        await_pixel(&stream, [0, 255, 0, 255]);
+        let same = wait(guest::attach(&host, &app, Some(old_target.clone())).unwrap()).unwrap();
+        assert_eq!(same.target, old_target);
+        let control = guest::hold(&host, old_target.clone()).unwrap();
+        // The viewer's control connection prevents the two-second idle exit.
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(control.poll().is_none());
+        let still_same =
+            wait(guest::attach(&host, &app, Some(old_target.clone())).unwrap()).unwrap();
+        assert_eq!(still_same.target, old_target);
+        drop(control);
+        drop(stream);
+
+        // With no control connections the server exits and invalidates handles.
+        std::thread::sleep(Duration::from_secs(3));
+        let error = wait(guest::close(&host, old_target.clone()).unwrap()).unwrap_err();
+        assert!(error.contains("restarted"), "{error}");
+        let reattached =
+            wait(guest::attach(&host, &app, Some(old_target.clone())).unwrap()).unwrap();
+        let current = reattached.target.clone();
+        assert_ne!(old_target, current);
+        let stream = reattached.stream(&host).unwrap();
+        await_pixel(&stream, [0, 255, 0, 255]);
+        wait(guest::close(&host, current).unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.poll().unwrap().is_some() {
+            assert!(Instant::now() < deadline, "guest window did not close");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mtm = MainThreadMarker::new().unwrap();
+        let mac = NSApplication::sharedApplication(mtm);
+        mac.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        mac.finishLaunching();
+        let delegate = setup(mtm, Ok(host.clone()), open_in_process, Host::path());
+        open_in_process(&host, &app).unwrap();
+        let title = "omarchy-launchpad fixture";
+        pump_until(&delegate, || window(mtm, title).is_some());
+        let before = window(mtm, title).unwrap();
+        assert_eq!(host.name(), "omarchy-launchpad-fixture");
+        let mut restart = host.ssh_command();
+        restart.arg(format!(
+            r#"pkill -TERM -f "^$HOME/.local/bin/launchpad-server-{} _serve$""#,
+            guest::revision()
+        ));
+        assert!(
+            restart.status().unwrap().success(),
+            "fixture daemon did not stop"
+        );
+        pump_until(&delegate, || {
+            window(mtm, title).is_some_and(|after| {
+                after.windowNumber() != before.windowNumber()
+                    && pixel(&after) == Some([255, 0, 0, 255])
+            })
+        });
+        assert!(
+            !before.isVisible(),
+            "previous viewer remained visible after reattach"
+        );
+        window(mtm, title).unwrap().close();
+        pump_until(&delegate, || SESSIONS.with_borrow(Vec::is_empty));
+
+        let path = Host::path().with_extension("guest-server");
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            wait(remote::catalogue(&host).unwrap())
+                .unwrap()
+                .iter()
+                .any(|entry| entry.id == app.id)
+        );
+        println!(
+            "Guest server checksum install, catalogue, frames, input, reconnect, live viewer restart, close and rollback passed."
+        );
+    }
+
     pub fn smoke() {
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
@@ -1052,6 +1181,8 @@ fn main() {
         } else {
             ui::playground();
         }
+    } else if let Some(bundle) = std::env::var_os("OMARCHY_LAUNCHPAD_TEST_GUEST_BUNDLE") {
+        ui::guest_server_fixture(std::path::Path::new(&bundle));
     } else if std::env::var_os("OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG").is_some() {
         objc2::rc::autoreleasepool(|_| ui::smoke());
     } else if let Ok(id) = std::env::var("OMARCHY_LAUNCHPAD_TEST_ICON_ID") {

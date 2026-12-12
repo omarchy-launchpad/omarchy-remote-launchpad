@@ -71,3 +71,27 @@ Try `./scripts/agent-ui catalogue` for a disposable Launchpad Lab with
 simulated apps, or `./scripts/agent-ui fresh` for first run.
 See [agent development guide](AGENTS.md) for computer-use tasks, fixture
 controls and real SSH/X11 tests.
+
+## Guest server preview
+
+Release builds bundle a pinned Linux guest server for ARM64 and x86-64. The
+preview is opt-in. Create an empty guest-server marker beside the active target
+file, then restart Launchpad. For the default profile:
+
+```sh
+touch "$HOME/Library/Application Support/omarchy-launchpad/omarchy-launchpad.guest-server"
+```
+
+Use **Install Agent** for SSH machines. For a managed VM, connect and select
+**Retry agent setup** if Launchpad reports the server is missing. Launchpad checks the bundled server checksum on the guest and installs it at a versioned
+path under the SSH user's `~/.local/bin`. The control connection uses the
+existing SSH login. The viewer still uses x11-bridge for frames and input.
+
+**Window → Close Remote Window** asks the guest app to close its window. The
+ordinary close button detaches the viewer. Preview mode opens the first window
+identified by the server for a launch. After an interrupted stream, the viewer
+tries the existing handle. After a server restart it asks the bridge to find
+or reopen the app and resolves its new handle.
+
+Remove the marker and reopen Launchpad and its remote viewers to return to the
+direct bridge path. Installed versioned server binaries can stay on the guest.

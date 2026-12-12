@@ -18,9 +18,14 @@ ssh-keygen -q -t ed25519 -N '' -f "$work/client"
 container=$(docker run -d --rm -p 127.0.0.1::2222 --entrypoint sleep omarchy-launchpad-launch-fixture 900)
 docker cp "$work/client.pub" "$container:/tmp/test-client.pub"
 docker cp tests/native/fixture.c "$container:/tmp/fixture.c"
+if [ -n "${OMARCHY_LAUNCHPAD_TEST_BRIDGE_BINARY:-}" ]; then
+    docker cp "$OMARCHY_LAUNCHPAD_TEST_BRIDGE_BINARY" "$container:/tmp/pinned-bridge"
+fi
 docker exec -i "$container" sh -eu <<'LINUX'
 cc /tmp/fixture.c -o /usr/local/bin/omarchy-launchpad-fixture -lX11
-install -m755 /work/target/debug/x11-bridge-agent /usr/local/bin
+bridge=/work/target/debug/x11-bridge-agent
+if [ -f /tmp/pinned-bridge ]; then bridge=/tmp/pinned-bridge; fi
+install -m755 "$bridge" /usr/local/bin/x11-bridge-agent
 install -d -o bridge -g bridge -m700 /home/bridge/.ssh
 install -o bridge -g bridge -m600 /tmp/test-client.pub /home/bridge/.ssh/authorized_keys
 install -d /usr/share/applications /run/sshd
@@ -36,7 +41,7 @@ Type=Application
 Name=omarchy-launchpad smoke fixture
 Exec=/usr/local/bin/omarchy-launchpad-fixture
 ENTRY
-/usr/sbin/sshd -p 2222 -h /tmp/host -o UsePAM=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AuthenticationMethods=publickey -o AllowUsers=bridge -o PermitRootLogin=no -o DisableForwarding=yes -o SetEnv=DISPLAY=:9
+/usr/sbin/sshd -p 2222 -h /tmp/host -o UsePAM=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AuthenticationMethods=publickey -o AllowUsers=bridge -o PermitRootLogin=no -o DisableForwarding=yes -o 'SetEnv=DISPLAY=:9 LAUNCHPAD_IDLE_SECONDS=2'
 LINUX
 port=$(docker port "$container" 2222/tcp | cut -d: -f2)
 printf '[127.0.0.1]:%s ' "$port" > "$work/known_hosts"
@@ -53,6 +58,20 @@ Host omarchy-launchpad-fixture
     GlobalKnownHostsFile /dev/null
     ProxyCommand /bin/sh -c 'test ! -e "$work/offline" && exec /usr/bin/nc %h %p'
 CONFIG
+if [ -n "${OMARCHY_LAUNCHPAD_TEST_GUEST_BINARY:-}" ]; then
+    arch=$(docker exec "$container" uname -m)
+    bridge="x11-bridge-agent-$arch"
+    server="launchpad-server-$arch"
+    docker cp "$container:/usr/local/bin/x11-bridge-agent" "$work/$bridge"
+    cp "$OMARCHY_LAUNCHPAD_TEST_GUEST_BINARY" "$work/$server"
+    (
+        cd "$work"
+        shasum -a 256 "$server" > "$server.sha256"
+        COPYFILE_DISABLE=1 tar --no-xattrs -cf linux-agents.tar "$bridge" "$server" "$server.sha256"
+    )
+    export OMARCHY_LAUNCHPAD_TEST_GUEST_BUNDLE="$work/linux-agents.tar"
+    touch "$work/target.guest-server"
+fi
 printf '%s\n' omarchy-launchpad-fixture > "$work/target.local"
 OMARCHY_LAUNCHPAD_CONFIG="$work/target.local" \
 OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG="$work/config" \
