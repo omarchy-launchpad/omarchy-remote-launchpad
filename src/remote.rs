@@ -1,5 +1,8 @@
 //! Blocking SSH and bridge I/O. AppKit only polls completed work and the latest frame.
 use crate::config::Host;
+#[cfg(target_os = "macos")]
+#[path = "remote/guest_server.rs"]
+pub(crate) mod guest_server;
 #[path = "remote/window_stream.rs"]
 mod window_stream;
 use std::{
@@ -239,22 +242,30 @@ fn read_apps(input: impl Read) -> io::Result<Vec<App>> {
             let (id, name) = line.split_once('\t').ok_or_else(|| {
                 io::Error::other("Invalid desktop catalogue. Update the Linux agent.")
             })?;
-            if [id, name]
-                .iter()
-                .any(|s| s.is_empty() || s.len() > 4096 || s.chars().any(char::is_control))
-            {
-                return Err(io::Error::other("Invalid desktop entry."));
-            }
-            Ok(App {
-                id: id.into(),
-                name: name.into(),
-                icon: None,
-            })
+            desktop_entry(id, name)
         })
         .collect()
 }
 
+fn desktop_entry(id: &str, name: &str) -> io::Result<App> {
+    if [id, name]
+        .iter()
+        .any(|s| s.is_empty() || s.len() > 4096 || s.chars().any(char::is_control))
+    {
+        return Err(io::Error::other("Invalid desktop entry."));
+    }
+    Ok(App {
+        id: id.into(),
+        name: name.into(),
+        icon: None,
+    })
+}
+
 pub fn catalogue(p: &Host) -> Result<Task<Vec<App>>, String> {
+    #[cfg(target_os = "macos")]
+    if guest_server::enabled() {
+        return guest_server::catalogue(p);
+    }
     Task::spawn(ssh(p, &["list"]), |stdout, _stdin| read_apps(stdout))
 }
 
@@ -285,7 +296,14 @@ pub fn install_agent(host: &Host) -> Result<Task<()>, String> {
     if crate::config::playground() {
         return Err("Agent installation is disabled in the playground.".into());
     }
+    #[cfg(target_os = "macos")]
+    let server = guest_server::enabled().then(guest_server::revision);
+    #[cfg(not(target_os = "macos"))]
+    let server: Option<&str> = None;
     let Some(path) = agent_archive() else {
+        if server.is_some() {
+            return Err("Use a release build to install the guest server.".into());
+        }
         if let Some(installer) = source_agent_installer() {
             let mut command = Command::new("/bin/bash");
             command.arg(installer).arg(host.name());
@@ -295,23 +313,20 @@ pub fn install_agent(host: &Host) -> Result<Task<()>, String> {
         }
         return Err("Use a release build to install the bridge agent from Launchpad.".into());
     };
+    install_linux_bundle(host, &path, server)
+}
+
+pub(crate) fn install_linux_bundle(
+    host: &Host,
+    path: &std::path::Path,
+    server: Option<&str>,
+) -> Result<Task<()>, String> {
     let mut archive = File::open(path).map_err(|error| error.to_string())?;
     let mut command = host.ssh_command();
-    command.arg(
-        r#"set -eu
-        case "$(uname -m)" in
-            aarch64|x86_64) agent="x11-bridge-agent-$(uname -m)";;
-            *) echo 'The bundled bridge agent supports ARM64 and x86-64 Linux.' >&2; exit 1;;
-        esac
-        dir="$HOME/.local/bin"
-        mkdir -p "$dir"
-        tmp=$(mktemp "$dir/.x11-bridge-agent.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT
-        tar -xOf - "$agent" > "$tmp"
-        test -s "$tmp"
-        chmod 755 "$tmp"
-        mv -f "$tmp" "$dir/x11-bridge-agent""#,
-    );
+    let mut script = String::from("set --");
+    push_shell_arg(&mut script, server.unwrap_or_default());
+    script.push_str(include_str!("remote/install-linux.sh"));
+    command.arg(script);
     Task::spawn(command, move |mut stdout, mut stdin| {
         let sent = io::copy(&mut archive, &mut stdin);
         drop(stdin);

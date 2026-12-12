@@ -108,7 +108,9 @@ impl Machines {
         });
         match result {
             Ok((host, operation)) => {
-                let action = if install {
+                let action = if install && remote::guest_server::enabled() {
+                    "Installing the bridge agent and guest server on"
+                } else if install {
                     "Installing the bridge agent on"
                 } else {
                     "Connecting to"
@@ -232,7 +234,8 @@ impl Machines {
                             }
                         )
                     }) && (matches!(&operation, Operation::Installing(..))
-                        || error.contains(missing_agent))
+                        || error.contains(missing_agent)
+                        || error.contains("Install the guest server using Set up access"))
                     {
                         self.repair_agent.insert(*port);
                         error = error.replace(missing_agent, "The VM is missing its bridge agent.");

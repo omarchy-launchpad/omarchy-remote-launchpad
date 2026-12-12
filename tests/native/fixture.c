@@ -9,6 +9,8 @@ int main(void) {
     Window root = DefaultRootWindow(d);
     Window w = XCreateSimpleWindow(d, root, 0, 0, 96, 64, 0, 0, 0xff0000);
     XStoreName(d, w, "omarchy-launchpad fixture");
+    Atom delete_window = XInternAtom(d, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(d, w, &delete_window, 1);
     XClassHint class = { "omarchy-launchpad-fixture", "omarchy-launchpad-fixture" };
     XSetClassHint(d, w, &class);
     // Xvfb has no window manager to publish the desktop's client list.
@@ -23,6 +25,10 @@ int main(void) {
     for (;;) {
         XEvent event;
         XNextEvent(d, &event);
+        if (event.type == ClientMessage && (Atom)event.xclient.data.l[0] == delete_window) {
+            XCloseDisplay(d);
+            return 0;
+        }
         if (event.type == ButtonPress && event.xbutton.window != w) {
             return 2; // A click on the covered parent reached its dialog.
         }

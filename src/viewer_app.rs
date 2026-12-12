@@ -1,8 +1,8 @@
 //! AppKit lifecycle for one remote app and all of its captured windows.
 use crate::{
     config::Host,
-    dock_apps::icon_image,
-    remote::{self, App, Watch},
+    dock_apps::{Entry, icon_image},
+    remote::{self, App, Task, Watch, guest_server},
     viewer::Viewer,
 };
 use objc2::{
@@ -24,6 +24,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     process::Command,
+    time::{Duration, Instant},
 };
 
 pub struct Session {
@@ -32,10 +33,11 @@ pub struct Session {
     token: String,
     watch: Option<Watch>,
     views: Vec<Viewer>,
+    guest: Option<GuestViewer>,
 }
 
 impl Session {
-    pub fn start(host: Host, app: App) -> Result<Self, String> {
+    pub fn start(host: Host, app: App, guest_mode: bool) -> Result<Self, String> {
         let token = remote::token().map_err(|e| e.to_string())?;
         // AppKit frames are in logical points. The guest compositor runs at
         // scale 1, so pixels matching those points preserve the host UI size.
@@ -48,13 +50,18 @@ impl Session {
                     .then_some((width, height))
                     .filter(|(_, height)| (480..=8192).contains(height))
             });
-        let watch = remote::watch(&host, &token, &app, display)?;
+        let (watch, guest) = if guest_mode {
+            (None, Some(GuestViewer::start(&host, &app)?))
+        } else {
+            (Some(remote::watch(&host, &token, &app, display)?), None)
+        };
         Ok(Self {
             host,
             app,
             token,
-            watch: Some(watch),
+            watch,
             views: Vec::new(),
+            guest,
         })
     }
 
@@ -67,6 +74,15 @@ impl Session {
     }
 
     pub fn tick(&mut self, mtm: MainThreadMarker, errors: &mut Vec<String>) -> bool {
+        if let Some(guest) = &mut self.guest {
+            return match guest.tick(mtm, &self.host, &self.app, &mut self.views, errors) {
+                Ok(keep) => keep,
+                Err(error) => {
+                    errors.push(error);
+                    false
+                }
+            };
+        }
         let mut had_views = !self.views.is_empty();
         if let Some(watch) = &self.watch {
             let completed = watch.task.poll();
@@ -107,6 +123,104 @@ impl Session {
     }
 }
 
+struct GuestViewer {
+    pending: Option<(Instant, Task<guest_server::Attachment>)>,
+    target: Option<guest_server::Target>,
+    close: Option<(Instant, Task<()>)>,
+    retry_at: Option<Instant>,
+    failures: u32,
+}
+
+impl GuestViewer {
+    fn start(host: &Host, app: &App) -> Result<Self, String> {
+        Ok(Self {
+            pending: Some((Instant::now(), guest_server::attach(host, app, None)?)),
+            target: None,
+            close: None,
+            retry_at: None,
+            failures: 0,
+        })
+    }
+
+    fn retry(&mut self, error: String) -> Result<bool, String> {
+        self.failures += 1;
+        if self.target.is_none() || self.failures > 4 || error.contains("stale_handle") {
+            return Err(error);
+        }
+        self.retry_at = Some(Instant::now() + Duration::from_secs(u64::from(self.failures)));
+        Ok(true)
+    }
+
+    fn tick(
+        &mut self,
+        mtm: MainThreadMarker,
+        host: &Host,
+        app: &App,
+        views: &mut Vec<Viewer>,
+        errors: &mut Vec<String>,
+    ) -> Result<bool, String> {
+        if let Some((started, task)) = &self.close {
+            let result = task.poll().or_else(|| {
+                (started.elapsed() >= Duration::from_secs(10))
+                    .then(|| Err("Timed out requesting remote window close.".into()))
+            });
+            if let Some(result) = result {
+                self.close = None;
+                if let Err(error) = result {
+                    // Keep the existing viewer usable after a rejected request.
+                    errors.push(error);
+                }
+            }
+        }
+        if let Some((started, task)) = &self.pending {
+            let result = task.poll().or_else(|| {
+                (started.elapsed() >= Duration::from_secs(40))
+                    .then(|| Err("Timed out waiting for the guest server.".into()))
+            });
+            if let Some(result) = result {
+                self.pending = None;
+                let attachment = match result {
+                    Ok(attachment) => attachment,
+                    Err(error) => return self.retry(error),
+                };
+                self.target = Some(attachment.target.clone());
+                let stream = attachment.stream(host)?;
+                views.push(Viewer::new(mtm, stream));
+            }
+            return Ok(true);
+        }
+        if let Some(ready) = self.retry_at {
+            if Instant::now() >= ready {
+                self.retry_at = None;
+                match guest_server::attach(host, app, self.target.clone()) {
+                    Ok(task) => self.pending = Some((Instant::now(), task)),
+                    Err(error) => return self.retry(error),
+                }
+            }
+            return Ok(true);
+        }
+        let Some(view) = views.first_mut() else {
+            return Ok(false);
+        };
+        match view.tick() {
+            Ok(true) => {
+                if view.is_visible() {
+                    self.failures = 0;
+                }
+                Ok(true)
+            }
+            Ok(false) => {
+                views.clear();
+                Ok(self.close.is_some())
+            }
+            Err(error) => {
+                views.clear();
+                self.retry(error)
+            }
+        }
+    }
+}
+
 define_class!(
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
@@ -130,12 +244,36 @@ define_class!(
     }
 
     impl ViewerDelegate {
+        #[unsafe(method(closeGuestWindow:))]
+        fn close_guest_window(&self, _: Option<&objc2::runtime::AnyObject>) {
+            let result = {
+                let mut session = self.ivars().borrow_mut();
+                session.as_mut().and_then(|session| {
+                    let guest = session.guest.as_mut()?;
+                    if guest.close.is_some() || session.views.is_empty() {
+                        return None;
+                    }
+                    let target = guest.target.clone()?;
+                    Some(guest_server::close(&session.host, target).map(|task| {
+                        guest.close = Some((Instant::now(), task));
+                    }))
+                })
+            };
+            if let Some(Err(error)) = result {
+                alert(self.mtm(), &error);
+            }
+        }
+
         #[unsafe(method(tick:))]
         fn tick(&self, timer: &NSTimer) {
             let mut errors = Vec::new();
             let keep = self.ivars().borrow_mut().as_mut().is_some_and(|s| s.tick(self.mtm(), &mut errors));
             for error in &errors {
                 eprintln!("{error}");
+            }
+            let guest_mode = self.ivars().borrow().as_ref().is_some_and(|s| s.guest.is_some());
+            if keep && guest_mode && !errors.is_empty() {
+                alert(self.mtm(), &errors.join("\n"));
             }
             if !keep {
                 timer.invalidate();
@@ -148,11 +286,15 @@ define_class!(
     }
 );
 
-pub fn run(entry: Result<(Host, App), String>) {
+pub fn run(entry: Result<Entry, String>) {
     let mtm = MainThreadMarker::new().expect("AppKit requires the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    if let Ok((host @ Host::LocalVm { .. }, remote_app)) = &entry
+    if let Ok(Entry {
+        host: host @ Host::LocalVm { .. },
+        app: remote_app,
+        guest_server: false,
+    }) = &entry
         && remote_app.id == "omarchy-terminal.desktop"
     {
         if let Err(error) = open_vm_terminal(host) {
@@ -161,20 +303,22 @@ pub fn run(entry: Result<(Host, App), String>) {
         }
         return;
     }
-    let session = match entry.and_then(|(host, app)| Session::start(host, app)) {
-        Ok(session) => session,
-        Err(error) => {
-            eprintln!("{error}");
-            app.finishLaunching();
-            alert(mtm, &error);
-            return;
-        }
-    };
+    let session =
+        match entry.and_then(|entry| Session::start(entry.host, entry.app, entry.guest_server)) {
+            Ok(session) => session,
+            Err(error) => {
+                eprintln!("{error}");
+                app.finishLaunching();
+                alert(mtm, &error);
+                return;
+            }
+        };
     if let Some(icon) = session.app.icon.as_deref().and_then(icon_image) {
         // Set the current image even if macOS cached an earlier bundle icon.
         unsafe { app.setApplicationIconImage(Some(&icon)) };
     }
-    build_menu(&app, mtm, &session.app.name);
+    let name = session.app.name.clone();
+    let guest_mode = session.guest.is_some();
     let delegate: Retained<ViewerDelegate> = unsafe {
         msg_send![
             super(ViewerDelegate::alloc(mtm).set_ivars(RefCell::new(Some(session)))),
@@ -182,6 +326,7 @@ pub fn run(entry: Result<(Host, App), String>) {
         ]
     };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    build_menu(&app, mtm, &name, guest_mode.then_some(&*delegate));
     // The timer's single argument is NSTimer, and the delegate outlives the loop.
     let timer = unsafe {
         NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
@@ -250,7 +395,12 @@ fn alert(mtm: MainThreadMarker, error: &str) {
     alert.runModal();
 }
 
-fn build_menu(app: &NSApplication, mtm: MainThreadMarker, name: &str) {
+fn build_menu(
+    app: &NSApplication,
+    mtm: MainThreadMarker,
+    name: &str,
+    guest_delegate: Option<&ViewerDelegate>,
+) {
     let bar = NSMenu::new(mtm);
 
     let app_item = NSMenuItem::new(mtm);
@@ -278,6 +428,16 @@ fn build_menu(app: &NSApplication, mtm: MainThreadMarker, name: &str) {
                 &NSString::from_str(key),
             );
         }
+    }
+    if let Some(delegate) = guest_delegate {
+        let close = unsafe {
+            windows_menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str("Close Remote Window"),
+                Some(sel!(closeGuestWindow:)),
+                &NSString::from_str(""),
+            )
+        };
+        unsafe { close.setTarget(Some(delegate)) };
     }
     windows_item.setSubmenu(Some(&windows_menu));
     bar.addItem(&windows_item);
