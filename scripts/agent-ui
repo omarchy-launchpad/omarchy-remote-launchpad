@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Build the AppKit test binary and run it with disposable state."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("mode", choices=["fresh", "catalogue", "test"])
+args = parser.parse_args()
+if sys.platform != "darwin":
+    parser.error("requires a logged-in macOS desktop")
+os.chdir(Path(__file__).resolve().parents[1])
+build = subprocess.check_output([
+    "cargo", "test", "--locked", "--offline", "--test", "native",
+    "--no-run", "--message-format=json-render-diagnostics",
+], text=True)
+binary, = (item["executable"] for item in map(json.loads, build.splitlines())
+           if item.get("target", {}).get("name") == "native" and item.get("executable"))
+
+with tempfile.TemporaryDirectory(prefix="launchpad-") as tmp:
+    root = Path(tmp)
+    config = root / "target.local"
+    env = dict(HOME=tmp, TMPDIR=tmp, PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+               OMARCHY_LAUNCHPAD_CONFIG=str(config))
+    (root / "apps.tsv").write_text("calc.desktop\tCalculator\ncode.desktop\tCode Editor\nfiles.desktop\tFiles\n")
+    if args.mode != "fresh":
+        config.write_text("studio\n")
+    if args.mode == "test":
+        for mode in ["TEST_MANAGE_MACHINES", "TEST_OFFLINE", "TEST_CATALOGUE"]:
+            print(mode, flush=True)
+            if mode == "TEST_OFFLINE":
+                (root / "offline").touch()
+            elif mode == "TEST_CATALOGUE":
+                (root / "offline").unlink()
+                config.write_text("")
+            overrides = {"OMARCHY_LAUNCHPAD_" + mode: "1"}
+            if mode == "TEST_MANAGE_MACHINES":
+                # The VM connection uses its loopback listener. Deny other SSH.
+                deny = root / "ssh_config"
+                deny.write_text("Host *\n    ProxyCommand /usr/bin/false\n")
+                overrides["OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG"] = str(deny)
+            else:
+                overrides["OMARCHY_LAUNCHPAD_PLAYGROUND"] = "1"
+            subprocess.run([binary], env={**env, **overrides}, check=True, timeout=90)
+    else:
+        contents = root / "Launchpad Lab.app/Contents"
+        app = contents / "MacOS/Launchpad Lab"
+        app.parent.mkdir(parents=True)
+        shutil.copy2(binary, app)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleExecutable=app.name, CFBundleName=app.name,
+            CFBundleIdentifier="dev.omarchy.launchpad.lab", CFBundlePackageType="APPL",
+        )))
+        print(f"Launchpad Lab | {args.mode} | {root}", flush=True)
+        env.update(OMARCHY_LAUNCHPAD_PLAYGROUND="1",
+                   OMARCHY_LAUNCHPAD_DEV_RELOAD_FILE=str(root / "quit"))
+        subprocess.run([app], env=env, check=True)

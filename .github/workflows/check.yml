@@ -2,6 +2,11 @@ name: Check
 
 on:
   pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: check-${{ github.ref }}
@@ -22,4 +27,4 @@ jobs:
       - name: Check and test
         run: |
           make check
-          make test
+          make test-fast

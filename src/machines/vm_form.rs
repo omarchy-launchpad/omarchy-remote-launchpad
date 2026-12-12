@@ -68,6 +68,11 @@ impl Machines {
         let Some(kind) = self.editing else {
             return;
         };
+        #[cfg(test)]
+        if kind == NewMachine::Vm && crate::config::playground() {
+            self.message("VM provisioning is disabled in the playground.");
+            return;
+        }
         self.input.validateEditing();
         let value = self.input.stringValue().to_string();
         let credentials = if kind == NewMachine::Vm {

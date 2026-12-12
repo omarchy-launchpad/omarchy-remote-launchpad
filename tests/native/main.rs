@@ -508,6 +508,67 @@ while :; do sleep 0.1; done
         );
     }
 
+    fn record_launch(host: &Host, app: &remote::App) -> Result<(), String> {
+        println!("Launch request {} {}", host.name(), app.id);
+        std::fs::write(Host::path().with_extension("launch"), &app.id)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn playground() {
+        run_with(record_launch, NSApplicationActivationPolicy::Regular);
+    }
+
+    pub fn catalogue() {
+        let mtm = MainThreadMarker::new().unwrap();
+        let app = NSApplication::sharedApplication(mtm);
+        // Saved SSH alias, no current target, same state as first-run Save Machine.
+        let studio = crate::machine_store::Machine::from_host(&Host::parse("studio").unwrap());
+        crate::machine_store::save(&Host::path().with_extension("machines.json"), &[studio])
+            .unwrap();
+        let delegate = setup(mtm, Host::load(), record_launch, Host::path());
+        app.finishLaunching();
+        delegate.with(|c| {
+            assert!(c.launcher.host.is_none());
+            c.show_launchpad_after_prompt = false;
+            c.machines.present();
+            c.machines.connect(false);
+        });
+        let selected = || {
+            let mut id = None;
+            delegate.with(|c| id = c.launcher.selection().map(|app| app.id));
+            id
+        };
+        pump_until(&delegate, || selected().as_deref() == Some("calc.desktop"));
+        assert!(window(mtm, "Manage Machines").is_none());
+        delegate.with(|c| {
+            assert!(
+                c.launcher.window.isVisible(),
+                "first SSH connection opens Launchpad"
+            );
+            c.launcher.search.setStringValue(&text("missing"));
+        });
+        assert!(selected().is_none());
+        delegate.choose(sel!(chooseApp:), None);
+        let receipt = Host::path().with_extension("launch");
+        assert!(!receipt.exists());
+        delegate.with(|c| {
+            c.launcher.search.setStringValue(&text("C"));
+            c.launcher.move_selection(1);
+        });
+        delegate.choose(sel!(chooseApp:), None);
+        assert_eq!(std::fs::read_to_string(receipt).unwrap(), "code.desktop");
+        delegate.with(|c| c.launcher.search.setStringValue(&text("paint")));
+        assert!(selected().is_none());
+        std::fs::write(
+            Host::path().with_file_name("apps.tsv"),
+            "paint.desktop\tPaint\n",
+        )
+        .unwrap();
+        delegate.refresh(sel!(refresh:), None);
+        pump_until(&delegate, || selected().as_deref() == Some("paint.desktop"));
+        println!("Catalogue search, miss, selection, launch request and Refresh passed.");
+    }
+
     pub fn offline() {
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
@@ -979,6 +1040,18 @@ fn main() {
         objc2::rc::autoreleasepool(|_| ui::manage_machines());
     } else if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_OFFLINE").is_some() {
         objc2::rc::autoreleasepool(|_| ui::offline());
+    } else if config::playground() {
+        // Never let a manually exported flag fall back to the checkout's machine list.
+        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(
+            config::Host::path() == root.join("target.local") && root.join("apps.tsv").is_file(),
+            "Launch the isolated profile through scripts/agent-ui"
+        );
+        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_CATALOGUE").is_some() {
+            objc2::rc::autoreleasepool(|_| ui::catalogue());
+        } else {
+            ui::playground();
+        }
     } else if std::env::var_os("OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG").is_some() {
         objc2::rc::autoreleasepool(|_| ui::smoke());
     } else if let Ok(id) = std::env::var("OMARCHY_LAUNCHPAD_TEST_ICON_ID") {

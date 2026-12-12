@@ -231,6 +231,12 @@ impl Controller {
             return Ok(());
         };
         (self.open_app)(host, &app)?;
+        #[cfg(test)]
+        if crate::config::playground() {
+            self.launcher
+                .set_status(&format!("Simulated launch of {}.", app.name));
+            return Ok(());
+        }
         self.launcher
             .set_status(&format!("Opened {} viewer.", app.name));
         Ok(())
@@ -238,9 +244,10 @@ impl Controller {
 
     fn tick(&mut self, mtm: MainThreadMarker) {
         if let Some(host) = self.machines.tick() {
-            let vm = matches!(host, Host::LocalVm { .. });
+            let show_catalogue =
+                self.launcher.host.is_none() || matches!(host, Host::LocalVm { .. });
             self.configure(Ok(host));
-            if vm {
+            if show_catalogue {
                 self.machines.dismiss();
                 self.show_launchpad_after_prompt = true;
             }
@@ -469,15 +476,20 @@ impl Delegate {
     }
 }
 pub fn run() {
+    run_with(dock_apps::open, NSApplicationActivationPolicy::Accessory);
+}
+
+fn run_with(
+    open_app: fn(&Host, &remote::App) -> Result<(), String>,
+    policy: NSApplicationActivationPolicy,
+) {
     let mtm = MainThreadMarker::new().expect("AppKit requires the main thread");
     let app = NSApplication::sharedApplication(mtm);
     let target_path = Host::path();
-    let delegate = setup(
-        mtm,
-        Host::load_from(&target_path),
-        dock_apps::open,
-        target_path,
-    );
+    let delegate = setup(mtm, Host::load_from(&target_path), open_app, target_path);
+    if policy != NSApplicationActivationPolicy::Accessory {
+        app.setActivationPolicy(policy);
+    }
     let notifications = NSDistributedNotificationCenter::defaultCenter();
     // SAFETY: Delegate handles the selector's notification argument and is
     // retained until the observer is removed below. Delivery uses the main loop.

@@ -4,6 +4,11 @@ use std::{
     process::Command,
 };
 
+#[cfg(test)]
+pub fn playground() -> bool {
+    env::var_os("OMARCHY_LAUNCHPAD_PLAYGROUND").is_some()
+}
+
 const FILE: &str = "omarchy-launchpad.local";
 
 pub fn directory() -> PathBuf {
@@ -122,6 +127,19 @@ impl Host {
     }
 
     fn ssh(&self, probe: bool, tty: bool) -> Command {
+        #[cfg(test)]
+        if playground() {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                include_str!("../tests/native/transport.sh"),
+                self.name(),
+            ]);
+            if probe {
+                cmd.arg("true");
+            }
+            return cmd;
+        }
         let mut cmd = Command::new("/usr/bin/ssh");
         let destination = match self {
             Self::LocalVm { user, port, .. } => {

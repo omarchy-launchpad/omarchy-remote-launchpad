@@ -281,6 +281,10 @@ pub fn can_install_agent() -> bool {
 }
 
 pub fn install_agent(host: &Host) -> Result<Task<()>, String> {
+    #[cfg(test)]
+    if crate::config::playground() {
+        return Err("Agent installation is disabled in the playground.".into());
+    }
     let Some(path) = agent_archive() else {
         if let Some(installer) = source_agent_installer() {
             let mut command = Command::new("/bin/bash");

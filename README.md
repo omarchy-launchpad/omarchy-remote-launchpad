@@ -62,3 +62,12 @@ The override changes `Cargo.lock`, so the `--locked` targets (`make check`, `mak
 - File Shares
 - Audio / Video streaming
 - Broader Window Manager (Wayland)
+
+## Development
+
+On macOS with Rust stable, Xcode Command Line Tools and Python 3, run
+`./scripts/agent-setup`, then `make test-fast` and `make test-ui`.
+Try `./scripts/agent-ui catalogue` for a disposable Launchpad Lab with
+simulated apps, or `./scripts/agent-ui fresh` for first run.
+See [agent development guide](AGENTS.md) for computer-use tasks, fixture
+controls and real SSH/X11 tests.
