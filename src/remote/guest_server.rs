@@ -6,6 +6,8 @@ use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
     process::{ChildStdin, ChildStdout},
+    thread,
+    time::Duration,
 };
 
 const REVISION: &str = include_str!("../../.github/launchpad-server-rev");
@@ -270,6 +272,22 @@ impl Attachment {
         );
         WindowStream::start(command)
     }
+}
+
+pub(crate) fn hold(host: &Host, target: Target) -> Result<Task<()>, String> {
+    exchange(host, move |control| {
+        let hello = control.hello(&["snapshot"])?;
+        if hello.generation != target.generation {
+            return Err(io::Error::other("Guest server restarted."));
+        }
+        loop {
+            let snapshot: Snapshot = control.request(json!({"op": "snapshot"}))?;
+            snapshot.validate()?;
+            // A minimized window can disappear from the snapshot. Let the
+            // bridge decide whether the viewer has actually been destroyed.
+            thread::sleep(Duration::from_secs(3));
+        }
+    })
 }
 
 pub(crate) fn close(host: &Host, target: Target) -> Result<Task<()>, String> {

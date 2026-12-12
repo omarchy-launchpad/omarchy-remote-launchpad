@@ -126,6 +126,7 @@ impl Session {
 struct GuestViewer {
     pending: Option<(Instant, Task<guest_server::Attachment>)>,
     target: Option<guest_server::Target>,
+    control: Option<Task<()>>,
     close: Option<(Instant, Task<()>)>,
     retry_at: Option<Instant>,
     failures: u32,
@@ -136,6 +137,7 @@ impl GuestViewer {
         Ok(Self {
             pending: Some((Instant::now(), guest_server::attach(host, app, None)?)),
             target: None,
+            control: None,
             close: None,
             retry_at: None,
             failures: 0,
@@ -184,8 +186,17 @@ impl GuestViewer {
                     Err(error) => return self.retry(error),
                 };
                 self.target = Some(attachment.target.clone());
-                let stream = attachment.stream(host)?;
-                views.push(Viewer::new(mtm, stream));
+                self.control = match guest_server::hold(host, attachment.target.clone()) {
+                    Ok(control) => Some(control),
+                    Err(error) => return self.retry(error),
+                };
+                match attachment.stream(host) {
+                    Ok(stream) => views.push(Viewer::new(mtm, stream)),
+                    Err(error) => {
+                        self.control = None;
+                        return self.retry(error);
+                    }
+                }
             }
             return Ok(true);
         }
@@ -204,6 +215,15 @@ impl GuestViewer {
         };
         match view.tick() {
             Ok(true) => {
+                if let Some(result) = self.control.as_ref().and_then(Task::poll) {
+                    views.clear();
+                    self.control = None;
+                    return self.retry(
+                        result
+                            .err()
+                            .unwrap_or_else(|| "Guest server control connection ended.".into()),
+                    );
+                }
                 if view.is_visible() {
                     self.failures = 0;
                 }
@@ -211,10 +231,12 @@ impl GuestViewer {
             }
             Ok(false) => {
                 views.clear();
+                self.control = None;
                 Ok(self.close.is_some())
             }
             Err(error) => {
                 views.clear();
+                self.control = None;
                 self.retry(error)
             }
         }

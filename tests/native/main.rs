@@ -815,9 +815,17 @@ while :; do sleep 0.1; done
         await_pixel(&stream, [0, 255, 0, 255]);
         let same = wait(guest::attach(&host, &app, Some(old_target.clone())).unwrap()).unwrap();
         assert_eq!(same.target, old_target);
+        let control = guest::hold(&host, old_target.clone()).unwrap();
+        // The viewer's control connection prevents the two-second idle exit.
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(control.poll().is_none());
+        let still_same =
+            wait(guest::attach(&host, &app, Some(old_target.clone())).unwrap()).unwrap();
+        assert_eq!(still_same.target, old_target);
+        drop(control);
         drop(stream);
 
-        // Managed by the test SSH server's two-second idle setting.
+        // With no control connections the server exits and invalidates handles.
         std::thread::sleep(Duration::from_secs(3));
         let error = wait(guest::close(&host, old_target.clone()).unwrap()).unwrap_err();
         assert!(error.contains("restarted"), "{error}");
@@ -833,6 +841,38 @@ while :; do sleep 0.1; done
             assert!(Instant::now() < deadline, "guest window did not close");
             std::thread::sleep(Duration::from_millis(10));
         }
+        let mtm = MainThreadMarker::new().unwrap();
+        let mac = NSApplication::sharedApplication(mtm);
+        mac.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        mac.finishLaunching();
+        let delegate = setup(mtm, Ok(host.clone()), open_in_process, Host::path());
+        open_in_process(&host, &app).unwrap();
+        let title = "omarchy-launchpad fixture";
+        pump_until(&delegate, || window(mtm, title).is_some());
+        let before = window(mtm, title).unwrap();
+        assert_eq!(host.name(), "omarchy-launchpad-fixture");
+        let mut restart = host.ssh_command();
+        restart.arg(format!(
+            r#"pkill -TERM -f "^$HOME/.local/bin/launchpad-server-{} _serve$""#,
+            guest::revision()
+        ));
+        assert!(
+            restart.status().unwrap().success(),
+            "fixture daemon did not stop"
+        );
+        pump_until(&delegate, || {
+            window(mtm, title).is_some_and(|after| {
+                after.windowNumber() != before.windowNumber()
+                    && pixel(&after) == Some([255, 0, 0, 255])
+            })
+        });
+        assert!(
+            !before.isVisible(),
+            "previous viewer remained visible after reattach"
+        );
+        window(mtm, title).unwrap().close();
+        pump_until(&delegate, || SESSIONS.with_borrow(Vec::is_empty));
+
         let path = Host::path().with_extension("guest-server");
         std::fs::remove_file(path).unwrap();
         assert!(
@@ -842,7 +882,7 @@ while :; do sleep 0.1; done
                 .any(|entry| entry.id == app.id)
         );
         println!(
-            "Guest server checksum install, catalogue, frames, input, reconnect, restart, close and rollback passed."
+            "Guest server checksum install, catalogue, frames, input, reconnect, live viewer restart, close and rollback passed."
         );
     }
 
