@@ -1,5 +1,5 @@
 use super::Task;
-use omarchy_launchpad::{
+use omsubsys::{
     client::{self, Event},
     messages::{CAP_CAPTURE, CAP_CLIPBOARD, CAP_INPUT, CAP_RESIZE, Input, MAX_CLIPBOARD},
     protocol::MAX_PAYLOAD,
@@ -234,7 +234,7 @@ impl WindowStream {
             return done.map(|()| None);
         }
         if connection.delivery.overloaded {
-            return Err("Input queue filled. Open the app again from Launchpad.".into());
+            return Err("Input queue filled. Open the app again from omsubsys.".into());
         }
         let update = std::mem::take(&mut *connection.updates.lock().unwrap());
         connection.delivery.apply_update(&update);

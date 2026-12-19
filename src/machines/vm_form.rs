@@ -15,6 +15,7 @@ impl Machines {
         self.details = true;
         self.confirming_removal = false;
         self.editing = Some(kind);
+        self.editing_vm_options = false;
         match kind {
             NewMachine::Remote => self.set_input("SSH alias or user@host", ""),
             NewMachine::Vm => {
@@ -40,6 +41,16 @@ impl Machines {
         };
     }
 
+    pub fn toggle_vm_options(&mut self) {
+        if self.editing == Some(NewMachine::Vm) {
+            self.input.validateEditing();
+            self.guest_user.validateEditing();
+            self.guest_password.validateEditing();
+            self.editing_vm_options = !self.editing_vm_options;
+            self.update_controls();
+        }
+    }
+
     pub fn cancel_add(&mut self) {
         self.details = false;
         self.message("");
@@ -54,6 +65,9 @@ impl Machines {
 
     pub fn show_spec_values(&self) {
         let [cpus, memory, disk] = self.spec_numbers();
+        self.vm_summary.setStringValue(&text(&format!(
+            "{cpus} CPUs  /  {memory} GiB memory  /  {disk} GiB disk"
+        )));
         let labels = [
             format!("{cpus} CPUs"),
             format!("{memory} GiB memory"),
@@ -70,7 +84,7 @@ impl Machines {
         };
         #[cfg(test)]
         if kind == NewMachine::Vm && crate::config::playground() {
-            self.message("VM provisioning is disabled in the playground.");
+            self.error("VM provisioning is disabled in omsubsys Lab.");
             return;
         }
         self.input.validateEditing();
@@ -86,7 +100,10 @@ impl Machines {
                 disk_gib,
             };
             if !valid_guest_username(&user) {
-                self.message(
+                self.editing_vm_options = true;
+                self.update_controls();
+                self.window.makeFirstResponder(Some(&self.guest_user));
+                self.error(
                     "Enter a Linux guest username starting with a lowercase letter or underscore.",
                 );
                 return;
@@ -94,7 +111,10 @@ impl Machines {
             let mut password = self.guest_password.stringValue().to_string().into_bytes();
             if password.len() > 256 || password.iter().any(|byte| b"\r\n\0".contains(byte)) {
                 password.fill(0);
-                self.message("Enter a guest password on one line, up to 256 bytes.");
+                self.editing_vm_options = true;
+                self.update_controls();
+                self.window.makeFirstResponder(Some(&self.guest_password));
+                self.error("Enter a guest password on one line, up to 256 bytes.");
                 return;
             }
             Some((user, password, specs))
@@ -111,7 +131,10 @@ impl Machines {
                 Ok(host @ Host::Ssh(_)) => {
                     if let Some(row) = saved.iter().position(|machine| machine.matches(&host)) {
                         self.select(row);
-                        self.message("This SSH machine is already saved.");
+                        self.message(
+                            "This SSH machine is already saved. Connect to load its apps.",
+                        );
+                        self.window.makeFirstResponder(Some(&self.connect));
                         return;
                     }
                     Ok(Machine::from_host(&host))
@@ -135,14 +158,15 @@ impl Machines {
                 if let Some((_, password, _)) = credentials {
                     self.prepare_new_vm(machine, password);
                 } else {
-                    self.message("Machine saved. Click Connect when SSH is ready.");
+                    self.message("SSH machine saved. Connect to load its apps.");
+                    self.window.makeFirstResponder(Some(&self.connect));
                 }
             }
             Err(error) => {
                 if let Some((_, mut password, _)) = credentials {
                     password.fill(0);
                 }
-                self.message(&error);
+                self.error(&error);
             }
         }
     }

@@ -3,8 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# -eq 0 ]]; then
-    config=${OMARCHY_LAUNCHPAD_CONFIG:-"$PWD/omarchy-launchpad.local"}
-    if [[ -z ${OMARCHY_LAUNCHPAD_CONFIG:-} && ! -f $config ]]; then
+    override=${OMSUBSYS_CONFIG-${OMARCHY_LAUNCHPAD_CONFIG-}}
+    config=${override:-"$PWD/omarchy-launchpad.local"}
+    if [[ -z $override && ! -f $config ]]; then
         config="$HOME/Library/Application Support/omarchy-launchpad/omarchy-launchpad.local"
     fi
     [[ -f $config ]] || exit 0

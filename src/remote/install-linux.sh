@@ -15,7 +15,7 @@ tar -xOf "$work/bundle.tar" "$agent" > "$work/agent"
 test -s "$work/agent"
 chmod 755 "$work/agent"
 if [ -n "$revision" ]; then
-    server="launchpad-server-$arch"
+    server="omsubsys-server-$arch"
     tar -xOf "$work/bundle.tar" "$server" > "$work/$server"
     tar -xOf "$work/bundle.tar" "$server.sha256" > "$work/$server.sha256"
     (cd "$work" && sha256sum --strict --check "$server.sha256")

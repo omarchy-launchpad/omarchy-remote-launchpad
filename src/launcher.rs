@@ -11,7 +11,8 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::{
-    MainThreadMarker, NSIndexSet, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    MainThreadMarker, NSIndexSet, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
+    NSString,
 };
 use std::{
     cell::RefCell,
@@ -21,9 +22,9 @@ use std::{
 pub(crate) fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
-const WIDTH: f64 = 340.;
-const HEIGHT: f64 = 540.;
-const INSET: f64 = 20.;
+const WIDTH: f64 = 376.;
+const HEIGHT: f64 = 556.;
+const INSET: f64 = 24.;
 const LIST_WIDTH: f64 = WIDTH - 2. * INSET;
 const ROW_HEIGHT: f64 = 40.;
 
@@ -139,7 +140,7 @@ fn app_row(mtm: MainThreadMarker, app: &App) -> Retained<NSView> {
     icon.setImageScaling(NSImageScaling::ScaleProportionallyDown);
     icon.setImage(image.as_deref());
     let name = NSTextField::labelWithString(&NSString::from_str(&app.name), mtm);
-    name.setFont(Some(&mono(14.)));
+    name.setFont(Some(&NSFont::systemFontOfSize(14.)));
     name.setUsesSingleLineMode(true);
     name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     name.setFrame(rect(38., 10., LIST_WIDTH - 48., 19.));
@@ -227,14 +228,20 @@ pub struct Launcher {
 impl Launcher {
     pub fn new(mtm: MainThreadMarker, target: &AnyObject) -> Self {
         let frame = rect(0., 0., WIDTH, HEIGHT);
-        let window = panel(mtm, frame, "omarchy-launchpad");
+        let window = panel(mtm, frame, "omsubsys");
         let v = window.contentView().unwrap();
 
-        let search =
-            NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(INSET, 486., 142., 30.));
+        let title = NSTextField::labelWithString(&NSString::from_str("Apps"), mtm);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(26.)));
+        title.setTextColor(Some(&NSColor::labelColor()));
+        title.setFrame(rect(INSET, HEIGHT - 56., LIST_WIDTH - 38., 34.));
+        v.addSubview(&title);
+        let search = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            rect(INSET, HEIGHT - 128., LIST_WIDTH, 30.),
+        );
         search.setBezeled(true);
-        search.setFont(Some(&mono(14.)));
-        search.setTextColor(Some(&color(TEXT)));
+        search.setFont(Some(&NSFont::systemFontOfSize(14.)));
         search.setPlaceholderString(Some(&NSString::from_str("Search apps")));
         search.setAccessibilityLabel(Some(&NSString::from_str("Search apps")));
         search.setToolTip(Some(&NSString::from_str(
@@ -242,11 +249,19 @@ impl Launcher {
         )));
         let host_label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         host_label.setFont(Some(&mono(12.)));
-        host_label.setAlignment(NSTextAlignment::Right);
         host_label.setTextColor(Some(&color(MUTED)));
+        host_label.setUsesSingleLineMode(true);
         host_label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-        host_label.setFrame(rect(167., 492., 123., 19.));
+        host_label.setFrame(rect(INSET, HEIGHT - 80., LIST_WIDTH - 106., 19.));
         v.addSubview(&host_label);
+        let machines = button(
+            mtm,
+            "Machines…",
+            target,
+            sel!(manageMachines:),
+            rect(WIDTH - INSET - 96., HEIGHT - 83., 96., 26.),
+        );
+        v.addSubview(&machines);
         let rows: Retained<Rows> =
             unsafe { msg_send![super(Rows::alloc(mtm).set_ivars(RefCell::default())), init] };
         let table =
@@ -264,6 +279,7 @@ impl Launcher {
         table.setIntercellSpacing(NSSize::new(0., 2.));
         table.setHeaderView(None);
         table.setRowHeight(ROW_HEIGHT);
+        table.setAccessibilityLabel(Some(&NSString::from_str("Apps")));
         unsafe {
             table.setDataSource(Some(ProtocolObject::from_ref(&*rows)));
             table.setDelegate(Some(ProtocolObject::from_ref(&*rows)));
@@ -272,7 +288,7 @@ impl Launcher {
         }
         let scroll = NSScrollView::initWithFrame(
             NSScrollView::alloc(mtm),
-            rect(INSET, 93., LIST_WIDTH, 380.),
+            rect(INSET, 98., LIST_WIDTH, HEIGHT - 236.),
         );
         scroll.setBackgroundColor(&color(PANEL));
         scroll.setDrawsBackground(true);
@@ -284,17 +300,18 @@ impl Launcher {
             &NSString::from_str("Reading installed applications over SSH…"),
             mtm,
         );
-        status.setFont(Some(&mono(12.)));
+        status.setFont(Some(&NSFont::systemFontOfSize(12.)));
         status.setTextColor(Some(&color(MUTED)));
-        status.setFrame(rect(INSET, 49., LIST_WIDTH, 36.));
+        status.setFrame(rect(INSET, 54., LIST_WIDTH, 34.));
         let open = button(
             mtm,
-            "Launch",
+            "Open App",
             target,
             sel!(chooseApp:),
-            rect(250., 17., 70., 28.),
+            rect(WIDTH - INSET - 100., 18., 100., 30.),
         );
         open.setBordered(true);
+        open.setFont(Some(&NSFont::systemFontOfSize(13.)));
         open.setContentTintColor(None);
         open.setKeyEquivalent(&NSString::from_str("\r"));
         let install = button(
@@ -302,7 +319,7 @@ impl Launcher {
             "Install apps…",
             target,
             sel!(installApps:),
-            rect(INSET, 17., 96., 28.),
+            rect(148., 18., 96., 30.),
         );
         install.setToolTip(Some(&NSString::from_str("Install apps in the Omarchy VM")));
         install.setHidden(true);
@@ -312,7 +329,7 @@ impl Launcher {
             "Refresh",
             target,
             sel!(refresh:),
-            rect(124., 17., 60., 28.),
+            rect(INSET, 18., 60., 30.),
         );
         refresh.setToolTip(Some(&NSString::from_str("Refresh apps")));
         let lock = button(
@@ -320,28 +337,31 @@ impl Launcher {
             "Lock",
             target,
             sel!(lockOmarchy:),
-            rect(192., 17., 48., 28.),
+            rect(92., 18., 48., 30.),
         );
         lock.setToolTip(Some(&NSString::from_str("Lock Omarchy")));
+        for secondary in [&machines, &install, &refresh, &lock] {
+            secondary.setFont(Some(&NSFont::systemFontOfSize(12.)));
+        }
         let close = button(
             mtm,
             "×",
             &window,
             sel!(orderOut:),
-            rect(294., 488., 28., 28.),
+            rect(WIDTH - INSET - 28., HEIGHT - 52., 28., 28.),
         );
         close.setFont(Some(&mono(16.)));
         close.setKeyEquivalent(&NSString::from_str("\u{1b}"));
-        close.setToolTip(Some(&NSString::from_str("Close launchpad")));
-        close.setAccessibilityLabel(Some(&NSString::from_str("Close launchpad")));
+        close.setToolTip(Some(&NSString::from_str("Close launcher")));
+        close.setAccessibilityLabel(Some(&NSString::from_str("Close launcher")));
         v.addSubview(&close);
         open.setEnabled(false);
         v.addSubview(&search);
         v.addSubview(&scroll);
         v.addSubview(&status);
-        v.addSubview(&install);
         v.addSubview(&refresh);
         v.addSubview(&lock);
+        v.addSubview(&install);
         v.addSubview(&open);
         window.makeFirstResponder(Some(&search));
         Self {
@@ -367,19 +387,28 @@ impl Launcher {
         self.filter();
         self.set_status(message);
     }
-    pub fn configure(&mut self, host: Result<Host, String>) {
+    pub fn configure(&mut self, host: Result<Host, String>, name: Option<&str>) {
+        if self.host.as_ref().map(Host::name) != host.as_ref().ok().map(Host::name) {
+            self.search.setStringValue(&NSString::from_str(""));
+        }
         self.host = None;
         self.clear_apps("Checking connection…");
         self.install
             .setHidden(!matches!(&host, Ok(Host::LocalVm { .. })));
         self.set_install_available(false);
-        let name = NSString::from_str(host.as_ref().map_or("", |h| h.name()));
+        let name = NSString::from_str(name.unwrap_or_else(|| host.as_ref().map_or("", Host::name)));
         self.host_label.setStringValue(&name);
         self.host_label.setToolTip(Some(&name));
         match host {
             Ok(host) => self.host = Some(host),
-            Err(e) => self.error(&e),
+            Err(e) => {
+                self.window.orderOut(None);
+                self.error(&e);
+            }
         }
+    }
+    pub fn machine_name(&self) -> String {
+        self.host_label.stringValue().to_string()
     }
     pub fn set_install_available(&self, online: bool) {
         self.install.setEnabled(online && !self.install.isHidden());
@@ -415,8 +444,7 @@ impl Launcher {
         }
     }
     pub fn waiting_for_vm_catalogue(&self) -> bool {
-        matches!(self.host, Some(Host::LocalVm { .. }))
-            && (self.task.is_some() || self.icons.is_some())
+        matches!(self.host, Some(Host::LocalVm { .. })) && self.task.is_some()
     }
 
     pub fn set_apps(&mut self, apps: Vec<App>) {
@@ -427,9 +455,7 @@ impl Launcher {
             .filter(|_| !self.apps.is_empty())
             .and_then(|host| remote::icons(host, &self.apps).ok())
             .map(|task| (Instant::now() + Duration::from_secs(3), task));
-        if self.icons.is_none() {
-            self.filter();
-        }
+        self.filter();
     }
 
     pub fn tick(&mut self) {
@@ -442,19 +468,35 @@ impl Launcher {
         }
         if let Some((deadline, task)) = &self.icons {
             let result = task.poll();
-            if result.is_none() && Instant::now() < *deadline {
-                return;
-            }
-            self.icons = None;
-            if let Some(Ok(mut icons)) = result {
-                for app in &mut self.apps {
-                    app.icon = icons.remove(&app.id);
+            if result.is_some() || Instant::now() >= *deadline {
+                self.icons = None;
+                if let Some(Ok(icons)) = result
+                    && !icons.is_empty()
+                {
+                    self.update_icons(&icons);
                 }
             }
-            self.filter();
-        } else if !self.apps.is_empty() && self.query != self.search.stringValue().to_string() {
+        }
+        if !self.apps.is_empty() && self.query != self.search.stringValue().to_string() {
             self.filter();
         }
+    }
+
+    fn update_icons(&mut self, icons: &remote::Icons) {
+        for app in self
+            .apps
+            .iter_mut()
+            .chain(self.rows.ivars().borrow_mut().iter_mut())
+        {
+            app.icon = icons.get(&app.id).cloned();
+        }
+        self.table.reloadDataForRowIndexes_columnIndexes(
+            &NSIndexSet::indexSetWithIndexesInRange(NSRange::new(
+                0,
+                self.table.numberOfRows() as usize,
+            )),
+            &NSIndexSet::indexSetWithIndex(0),
+        );
     }
     fn filter(&mut self) {
         self.query = self.search.stringValue().to_string();
@@ -492,7 +534,7 @@ impl Launcher {
             .cloned()
     }
     pub fn error(&self, message: &str) {
-        eprintln!("omarchy-launchpad: {message}");
+        eprintln!("omsubsys: {message}");
         self.set_status(message);
     }
 

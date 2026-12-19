@@ -2,7 +2,7 @@
 use super::text;
 use crate::{
     config::Host,
-    launcher::{GREEN, MUTED, SELECTION, TEXT, color, mono, rect},
+    launcher::{GREEN, MUTED, SELECTION, TEXT, color, rect},
     machine_store::Machine,
 };
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
@@ -68,21 +68,24 @@ impl MachineRows {
         for (value, frame, size, tint) in [
             (machine.name.clone(), rect(14., 33., 340., 20.), 14., TEXT),
             (
-                format!("{} · {}", machine.kind(), machine.address()),
+                format!("{}  /  {}", machine.kind(), machine.address()),
                 rect(14., 10., 410., 18.),
                 11.,
                 MUTED,
             ),
             (
-                if current { "Active" } else { "→" }.into(),
+                if current { "Current" } else { "" }.into(),
                 rect(376., 33., 70., 20.),
                 12.,
                 GREEN,
             ),
         ] {
+            if value.is_empty() {
+                continue;
+            }
             let label = NSTextField::labelWithString(&text(&value), self.mtm());
             label.setFrame(frame);
-            label.setFont(Some(&mono(size)));
+            label.setFont(Some(&NSFont::systemFontOfSize(size)));
             label.setTextColor(Some(&color(tint)));
             label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             label.setToolTip(Some(&text(&value)));

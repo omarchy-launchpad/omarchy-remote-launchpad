@@ -1,12 +1,12 @@
 //! Builds the Manage Machines window and its controls.
 use super::{
-    Machines, PILL,
+    Machines,
     rows::{MachineRows, TableData},
     text,
 };
 use crate::{
     config::{self},
-    launcher::{GREEN, MUTED, PANEL, TEXT, color, mono, panel, rect},
+    launcher::{MUTED, PANEL, SELECTION, TEXT, color, mono, panel, rect},
     machine_store::{self},
 };
 use objc2::{
@@ -18,10 +18,9 @@ use objc2::{
 use objc2_app_kit::*;
 use objc2_foundation::MainThreadMarker;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::PathBuf,
-    time::Instant,
 };
 
 impl Machines {
@@ -35,7 +34,7 @@ impl Machines {
             let label = NSTextField::wrappingLabelWithString(&text(""), mtm);
             label.setFrame(rect(20., y, 584., height));
             label.setTextColor(Some(&color(MUTED)));
-            label.setFont(Some(&mono(12.)));
+            label.setFont(Some(&NSFont::systemFontOfSize(13.)));
             view.addSubview(&label);
             label
         };
@@ -51,11 +50,24 @@ impl Machines {
             };
             button.setFrame(rect(x, y, width, 28.));
             button.setBordered(false);
-            button.setFont(Some(&mono(12.)));
+            button.setFont(Some(&NSFont::systemFontOfSize(13.)));
             button.setContentTintColor(Some(&color(MUTED)));
             view.addSubview(&button);
             button
         };
+
+        let box_with_color = |fill, radius| {
+            let box_view = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0., 0., 0., 0.));
+            box_view.setBoxType(NSBoxType::Custom);
+            box_view.setTitlePosition(NSTitlePosition::NoTitle);
+            box_view.setBorderWidth(0.);
+            box_view.setCornerRadius(radius);
+            box_view.setFillColor(&color(fill));
+            view.addSubview(&box_view);
+            box_view
+        };
+        let option_backgrounds = [box_with_color(SELECTION, 9.), box_with_color(SELECTION, 9.)];
+        let footer_rule = box_with_color(0x3a3f5b, 0.);
 
         let (saved, load_error) = match machine_store::load(&path) {
             Ok(saved) => (saved, None),
@@ -113,26 +125,30 @@ impl Machines {
         table.reloadData();
 
         let title = NSTextField::labelWithString(&text("MACHINES"), mtm);
-        title.setFont(Some(&mono(16.)));
-        title.setTextColor(Some(&color(GREEN)));
+        title.setFont(Some(&NSFont::systemFontOfSize_weight(27., 0.35)));
+        title.setTextColor(Some(&color(0xe4e9fb)));
         title.setFrame(rect(155., 418., 440., 24.));
         view.addSubview(&title);
         let back_button = button("‹ MACHINES", sel!(backToMachines:), 20., 420., 115.);
         let add_remote = button("+ SSH", sel!(addRemoteMachine:), 350., 420., 70.);
+        let local_option = [label(0., 20.), label(0., 36.)];
+        let ssh_option = [label(0., 20.), label(0., 36.)];
+        for heading in [&local_option[0], &ssh_option[0]] {
+            heading.setFont(Some(&NSFont::systemFontOfSize_weight(15., 0.3)));
+            heading.setTextColor(Some(&color(0xe4e9fb)));
+        }
         let create_vm = button("+ VM", sel!(createLocalVM:), 422., 420., 72.);
         let remove = button("Remove", sel!(removeMachine:), 502., 420., 102.);
         let hint = label(119., 36.);
         let input = NSTextField::textFieldWithString(&text(""), mtm);
         input.setFrame(rect(20., 87., 244., 24.));
-        input.setBezeled(false);
-        input.setDrawsBackground(false);
+        input.setBezeled(true);
         input.setFont(Some(&mono(13.)));
         input.setTextColor(Some(&color(TEXT)));
         view.addSubview(&input);
         let guest_user = NSTextField::textFieldWithString(&text(""), mtm);
         guest_user.setFrame(rect(20., 53., 244., 24.));
-        guest_user.setBezeled(false);
-        guest_user.setDrawsBackground(false);
+        guest_user.setBezeled(true);
         guest_user.setFont(Some(&mono(13.)));
         guest_user.setTextColor(Some(&color(TEXT)));
         guest_user.setPlaceholderString(Some(&text("Guest username")));
@@ -142,8 +158,7 @@ impl Machines {
             NSSecureTextField::alloc(mtm),
             rect(270., 53., 244., 24.),
         );
-        guest_password.setBezeled(false);
-        guest_password.setDrawsBackground(false);
+        guest_password.setBezeled(true);
         guest_password.setFont(Some(&mono(13.)));
         guest_password.setTextColor(Some(&color(TEXT)));
         guest_password.setAccessibilityLabel(Some(&text("Guest password")));
@@ -184,15 +199,25 @@ impl Machines {
         }
         save.setContentTintColor(None);
         let feedback = label(10., 63.);
-        feedback.setFont(Some(&mono(11.)));
+        feedback.setFont(Some(&NSFont::systemFontOfSize(12.)));
+        let vm_identity = label(0., 24.);
+        vm_identity.setFont(Some(&NSFont::systemFontOfSize_weight(16., 0.3)));
+        vm_identity.setTextColor(Some(&color(0xe4e9fb)));
+        let vm_summary = label(0., 26.);
+        vm_summary.setFont(Some(&mono(12.)));
+        vm_summary.setTextColor(Some(&color(TEXT)));
+        let vm_options = button("Customize settings", sel!(toggleVmOptions:), 0., 0., 150.);
+        let operation_title = label(0., 24.);
+        operation_title.setFont(Some(&NSFont::systemFontOfSize_weight(17., 0.3)));
+        operation_title.setTextColor(Some(&color(0xe4e9fb)));
         let vm_status = label(0., 40.);
         vm_status.setTextColor(Some(&color(TEXT)));
-        let progress = NSBox::initWithFrame(NSBox::alloc(mtm), rect(28., 68., PILL, 4.));
-        progress.setBoxType(NSBoxType::Custom);
-        progress.setTitlePosition(NSTitlePosition::NoTitle);
-        progress.setBorderWidth(0.);
-        progress.setCornerRadius(2.);
-        progress.setFillColor(&color(GREEN));
+        let progress = NSProgressIndicator::initWithFrame(
+            NSProgressIndicator::alloc(mtm),
+            rect(28., 68., 464., 14.),
+        );
+        progress.setIndeterminate(true);
+        progress.setDisplayedWhenStopped(false);
         progress.setHidden(true);
         progress.setAccessibilityLabel(Some(&text("Machine operation in progress")));
         view.addSubview(&progress);
@@ -223,6 +248,15 @@ impl Machines {
             table,
             scroll,
             subtitle,
+            local_option,
+            ssh_option,
+            option_backgrounds,
+            vm_identity,
+            vm_summary,
+            vm_options,
+            editing_vm_options: false,
+            operation_title,
+            footer_rule,
             field_labels,
             input,
             guest_user,
@@ -233,8 +267,6 @@ impl Machines {
             feedback,
             vm_status,
             progress,
-            progress_y: Cell::new(68.),
-            progress_started: Instant::now(),
             add_remote,
             create_vm,
             save,
@@ -264,7 +296,7 @@ impl Machines {
         };
         machines.update_controls();
         if let Some(error) = &machines.load_error {
-            machines.message(error);
+            machines.error(error);
         }
         machines
     }

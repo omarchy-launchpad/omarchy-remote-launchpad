@@ -1,10 +1,10 @@
-# Capture and encode a Launchpad demo
+# Capture and encode an omsubsys demo
 
 ## Prepare the desktop
 
-1. Use the packaged app for the revision you intend to record. Run `make build` if needed and open `dist/omarchy-launchpad.app`. Verify the running build before recording. A second launch can activate an existing instance because Launchpad shares a per-user lock across builds. Use a dedicated demo login if another build or a development watcher is in use.
-2. Use an empty macOS Space or a dedicated demo desktop with a plain background. Arrange the capture area to include the controls and windows needed for the flow. Keep unrelated windows, Dock items, notifications, desktop files, and account details out of frame. Use a demo VM or SSH guest with a public-safe display name and apps that open to blank content. For first-run footage, use a separate demo login with empty Launchpad state and a disposable VM. Launchpad stores its machine data and instance lock under `~/Library/Application Support/omarchy-launchpad` even when `OMARCHY_LAUNCHPAD_CONFIG` points elsewhere.
-3. Initialize native macOS computer use. Confirm that it can operate the Launchpad menu, recording controls, and app windows. Check for `ffmpeg` and `ffprobe`. Create a private temporary directory for the movie and GIF. Check a short test clip for capture permission, legible text, and a clean frame. Resolve any system permission prompts before recording.
+1. Use the packaged app for the revision you intend to record. Run `make build` if needed and open `dist/omsubsys.app`. Verify the running build before recording. A second launch can activate an existing instance because omsubsys shares a per-user lock across builds. Use a dedicated demo login if another build or a development watcher is in use.
+2. Use an empty macOS Space or a dedicated demo desktop with a plain background. Arrange the capture area to include the controls and windows needed for the flow. Keep unrelated windows, Dock items, notifications, desktop files, and account details out of frame. Use a demo VM or SSH guest with a public-safe display name and apps that open to blank content. For first-run footage, use a separate demo login with empty omsubsys state and a disposable VM. omsubsys stores its machine data and instance lock under `~/Library/Application Support/omarchy-launchpad` even when `OMSUBSYS_CONFIG` points elsewhere.
+3. Initialize native macOS computer use. Confirm that it can operate the omsubsys menu, recording controls, and app windows. Check for `ffmpeg` and `ffprobe`. Create a private temporary directory for the movie and GIF. Check a short test clip for capture permission, legible text, and a clean frame. Resolve any system permission prompts before recording.
 
 ## Record the take
 

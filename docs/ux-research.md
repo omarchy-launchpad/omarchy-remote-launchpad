@@ -1,10 +1,10 @@
 # UX research: improving the VM setup and connect workflow
 
-**Scope:** usability improvements for Omarchy Remote Launchpad’s macOS machine-management workflow.
+**Scope:** usability improvements for Omarchy Subsystem’s macOS machine-management workflow.
 
 ## Current journey and evidence
 
-The README describes creating a VM via **Manage Machines → Create VM → Create & Open**, with defaults intended to work without typing; Launchpad prepares the disk, boots Omarchy, installs the bridge agent, and loads apps. Saved VMs can be started using **Start VM**. The machine details view in `src/machines.rs` includes **Start VM**, **Set up access…**, **Connect**, and **Remove** controls. The supplied screenshot was described as having substantial spacing/alignment problems. These are observations, not usability-test results.
+The README describes creating a VM via **Manage Machines → Create VM → Create & Open**, with defaults intended to work without typing; omsubsys prepares the disk, boots Omarchy, installs the bridge agent, and loads apps. Saved VMs can be started using **Start VM**. The machine details view in `src/machines.rs` includes **Start VM**, **Set up access…**, **Connect**, and **Remove** controls. The supplied screenshot was described as having substantial spacing/alignment problems. These are observations, not usability-test results.
 
 The flow has distinct states users need to understand: VM stopped/running, access not configured/configured, and connection in progress/success/failure. Keep the next useful action apparent, explain prerequisites, and make long operations and failures legible.
 
@@ -14,7 +14,7 @@ The baseline Manage Machines fixture passed on macOS 26.5.1. Before the revision
 
 The revised screen shows Start VM for a stopped local VM and Connect once the runtime reports it is running. It labels external VMs separately and verifies access only after loading apps successfully. Manual setup remains available when access is unverified and the VM is running or managed externally. A native progress indicator accompanies startup and connection, and the removal confirmation describes disk deletion and makes Cancel the Return action.
 
-Run the AppKit fixture with `OMARCHY_LAUNCHPAD_TEST_MANAGE_MACHINES=1 cargo test --locked --test native`. It checks action order, startup and connection failure through an isolated runtime and local SSH fixture, layout overlap, and keyboard cancellation. Participant measurements, VoiceOver, and first-boot provisioning require separate validation.
+Run the AppKit fixture with `OMSUBSYS_TEST_MANAGE_MACHINES=1 cargo test --locked --test native`. It checks action order, startup and connection failure through an isolated runtime and local SSH fixture, layout overlap, and keyboard cancellation. Participant measurements, VoiceOver, and first-boot provisioning require separate validation.
 
 ## Guidance from primary sources
 

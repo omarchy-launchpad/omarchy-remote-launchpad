@@ -1,5 +1,5 @@
 #!/bin/bash
-# Entry point of Omarchy's owner service on a Launchpad-seeded factory disk.
+# Entry point of Omarchy's owner service on a omsubsys-seeded factory disk.
 set -euo pipefail
 program=/usr/bin/omarchy-provision-owner
 [[ $(tail -n 1 "$program") == main ]]
@@ -14,7 +14,7 @@ keyboard_label='English (US)'
 # The factory is unencrypted. Omarchy's create_user calls chpasswd once for
 # the owner and once for root. Feed it the precomputed hash and keep root locked.
 if luks_rekey_pending || encrypted_install; then
-    echo 'Launchpad unattended setup requires the unencrypted factory image' >&2
+    echo 'omsubsys unattended setup requires the unencrypted factory image' >&2
     exit 1
 fi
 # A future guest program that calls chpasswd by absolute path must never

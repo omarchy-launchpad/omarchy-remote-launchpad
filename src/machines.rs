@@ -23,16 +23,12 @@ use objc2_app_kit::*;
 use objc2_foundation::{NSIndexSet, NSString};
 use rows::MachineRows;
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
     fs, io,
     path::PathBuf,
-    time::Instant,
 };
 use vm::RuntimePreparation;
 use vm_form::mac_guest_username;
-
-const PILL: f64 = 96.;
 
 fn text(value: &str) -> Retained<NSString> {
     NSString::from_str(value)
@@ -50,7 +46,16 @@ pub struct Machines {
     table: Retained<NSTableView>,
     scroll: Retained<NSScrollView>,
     subtitle: Retained<NSTextField>,
-    field_labels: [Retained<NSTextField>; 4],
+    local_option: [Retained<NSTextField>; 2],
+    ssh_option: [Retained<NSTextField>; 2],
+    option_backgrounds: [Retained<NSBox>; 2],
+    vm_identity: Retained<NSTextField>,
+    vm_summary: Retained<NSTextField>,
+    vm_options: Retained<NSButton>,
+    editing_vm_options: bool,
+    operation_title: Retained<NSTextField>,
+    footer_rule: Retained<NSBox>,
+    field_labels: [Retained<NSTextField>; 3],
     input: Retained<NSTextField>,
     guest_user: Retained<NSTextField>,
     guest_password: Retained<NSSecureTextField>,
@@ -60,10 +65,7 @@ pub struct Machines {
     hint: Retained<NSTextField>,
     feedback: Retained<NSTextField>,
     vm_status: Retained<NSTextField>,
-    progress: Retained<NSBox>,
-    // Bottom edge of the strip the progress pill swings along.
-    progress_y: Cell<f64>,
-    progress_started: Instant,
+    progress: Retained<NSProgressIndicator>,
     add_remote: Retained<NSButton>,
     create_vm: Retained<NSButton>,
     save: Retained<NSButton>,
@@ -110,6 +112,16 @@ impl Machines {
             self.select(row);
         }
         self.window.makeKeyAndOrderFront(None);
+        if self.table.numberOfRows() == 0 && self.editing.is_none() {
+            let primary = if self.create_vm.isEnabled() {
+                &self.create_vm
+            } else {
+                &self.add_remote
+            };
+            if primary.isEnabled() {
+                self.window.makeFirstResponder(Some(primary));
+            }
+        }
         #[allow(deprecated)]
         NSApplication::sharedApplication(self.window.mtm()).activateIgnoringOtherApps(true);
     }
@@ -145,6 +157,16 @@ impl Machines {
 
     pub fn load_current(&self) -> Result<Host, String> {
         Host::load_from(&self.target_path)
+    }
+
+    pub fn display_name(&self, host: &Host) -> Option<String> {
+        self.rows
+            .ivars()
+            .borrow()
+            .saved
+            .iter()
+            .find(|machine| machine.matches(host))
+            .map(|machine| machine.name.clone())
     }
 
     pub fn guest_password_file(&self, host: &Host) -> Option<PathBuf> {
@@ -219,8 +241,16 @@ impl Machines {
         if self.confirming_removal {
             return;
         }
+        self.feedback
+            .setTextColor(Some(&crate::launcher::color(crate::launcher::MUTED)));
         self.feedback.setStringValue(&text(value));
         self.feedback.setToolTip(Some(&text(value)));
+    }
+
+    fn error(&self, value: &str) {
+        self.message(value);
+        self.feedback
+            .setTextColor(Some(&crate::launcher::color(0xf1b39f)));
     }
 
     fn store(&self, saved: Vec<Machine>) -> Result<(), String> {
@@ -253,7 +283,7 @@ impl Machines {
             MachineConnection::Vm {
                 workspace: Some(_), ..
             } => "Removing this VM will permanently delete its disk and all data on it.",
-            _ => "Remove this machine from Launchpad’s saved machines?",
+            _ => "Remove this machine from omsubsys’s saved machines?",
         });
         self.confirming_removal = true;
         self.update_controls();

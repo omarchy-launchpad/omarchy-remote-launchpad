@@ -25,7 +25,7 @@ script_dir=$LAUNCHPAD_RUNTIME_SCRIPTS
 
 /bin/bash -c "$patched" "$launcher" &
 vm=$!
-# Keep ownership tied to Launchpad's stdin pipe, including when it exits
+# Keep ownership tied to omsubsys's stdin pipe, including when it exits
 # unexpectedly. The upstream launcher traps TERM and reaps QEMU and its bridges.
 owner=$$
 trap 'kill "$vm" 2>/dev/null || true; wait "$vm" || true; exit 0' TERM

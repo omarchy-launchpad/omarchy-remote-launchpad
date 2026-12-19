@@ -2,12 +2,12 @@
 build:
 	./scripts/build-macos
 run: build
-	open dist/omarchy-launchpad.app
+	open dist/omsubsys.app
 dev:
 	./scripts/dev-macos
 debug:
-	cargo build --locked --bin omarchy-launchpad
-	rust-lldb target/debug/omarchy-launchpad
+	cargo build --locked --bin omsubsys
+	rust-lldb target/debug/omsubsys
 test:
 	cargo test --locked
 test-fast:
@@ -19,4 +19,4 @@ check:
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
 dmg: build
-	hdiutil create -volname omarchy-launchpad -srcfolder dist/omarchy-launchpad.app -ov -format UDZO dist/omarchy-launchpad.dmg
+	hdiutil create -volname omsubsys -srcfolder dist/omsubsys.app -ov -format UDZO dist/omsubsys.dmg

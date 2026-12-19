@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-const REVISION: &str = include_str!("../../.github/launchpad-server-rev");
+const REVISION: &str = include_str!("../../.github/guest-server-rev");
 const VERSION: u32 = 1;
 const MAX_REQUEST: usize = 8192;
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
@@ -119,7 +119,7 @@ fn exchange<T: Send + 'static>(
         r#"set -eu
 server="$HOME/.local/bin/launchpad-server-{}"
 if [ ! -x "$server" ]; then
-    echo 'Install the guest server using Set up access in Launchpad, or disable guest server mode.' >&2
+    echo 'Install the guest server using Set up access in omsubsys, or disable guest server mode.' >&2
     exit 1
 fi
 {desktop_check}exec "$server" connect"#,

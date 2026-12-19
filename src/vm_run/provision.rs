@@ -45,6 +45,7 @@ pub fn prepare_vm(
     let (progress, lines) = mpsc::channel();
     thread::spawn(move || {
         let result = (|| {
+            check_docker(&progress)?;
             log(&progress, "Preparing the Omarchy runtime…");
             let helper = install_runtime(&data.join("Runtime"))?;
             prepare_disk(&helper, &workspace, &user, port, &mut password, &progress)?;
@@ -59,14 +60,7 @@ pub fn prepare_vm(
     }
 }
 
-fn prepare_disk(
-    helper: &Path,
-    workspace: &Path,
-    user: &str,
-    port: u16,
-    password: &mut Vec<u8>,
-    progress: &Log,
-) -> Result<(), String> {
+fn check_docker(progress: &Log) -> Result<(), String> {
     let script = vm_script("prepare-vm-disk")?;
     log(progress, "Checking Docker…");
     completed(
@@ -76,6 +70,18 @@ fn prepare_disk(
             .output(),
         "Docker is unavailable for automatic VM setup.",
     )?;
+    Ok(())
+}
+
+fn prepare_disk(
+    helper: &Path,
+    workspace: &Path,
+    user: &str,
+    port: u16,
+    password: &mut Vec<u8>,
+    progress: &Log,
+) -> Result<(), String> {
+    let script = vm_script("prepare-vm-disk")?;
     let keys = config::vm_ssh_directory();
     let client = ensure_client_key(&keys)?;
     log(progress, "Checking the shared Omarchy image…");
@@ -193,7 +199,7 @@ fn ensure_client_key(keys: &Path) -> Result<PathBuf, String> {
                 ])
                 .arg(&private)
                 .output(),
-            "Could not generate the Launchpad SSH key.",
+            "Could not generate the omsubsys SSH key.",
         )?;
     }
     let public = keys.join("client.pub");
@@ -202,7 +208,7 @@ fn ensure_client_key(keys: &Path) -> Result<PathBuf, String> {
             .args(["-y", "-P", "", "-f"])
             .arg(private)
             .output(),
-        "Could not read the Launchpad SSH public key.",
+        "Could not read the omsubsys SSH public key.",
     )?;
     config::write_atomic(&public, &key.stdout).map_err(|e| e.to_string())?;
     Ok(public)

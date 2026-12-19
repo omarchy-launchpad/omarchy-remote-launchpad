@@ -8,12 +8,12 @@ use objc2_app_kit::*;
 use objc2_foundation::{
     MainThreadMarker, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
-use omarchy_launchpad::{messages::Input, protocol::map_pointer};
+use omsubsys::{messages::Input, protocol::map_pointer};
 use std::cell::{Cell, RefCell};
 
 const DEFAULT_VIEWER_WIDTH: f64 = 960.;
 const DEFAULT_VIEWER_HEIGHT: f64 = 720.;
-const VIEWER_FRAME_NAME: &str = "omarchy-launchpad Viewer";
+const VIEWER_FRAME_NAME: &str = "omsubsys Viewer";
 
 struct ViewState {
     stream: WindowStream,
@@ -161,7 +161,7 @@ impl RemoteView {
         if let Some((x, y)) = self.motion(e) {
             if let Some((button, pressed)) = button {
                 eprintln!(
-                    "[omarchy-launchpad-viewer] button={button} pressed={pressed} mapped=({x},{y}) window=({:.1},{:.1}) key={}",
+                    "[omsubsys-viewer] button={button} pressed={pressed} mapped=({x},{y}) window=({:.1},{:.1}) key={}",
                     e.locationInWindow().x,
                     e.locationInWindow().y,
                     self.window().is_some_and(|window| window.isKeyWindow())
@@ -175,7 +175,7 @@ impl RemoteView {
             }
         } else if let Some((button, pressed)) = button {
             eprintln!(
-                "[omarchy-launchpad-viewer] button={button} pressed={pressed} ignored: pointer outside rendered frame"
+                "[omsubsys-viewer] button={button} pressed={pressed} ignored: pointer outside rendered frame"
             );
             if !pressed {
                 self.release_inputs()

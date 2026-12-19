@@ -104,6 +104,7 @@ impl Machines {
             };
             Ok((host, operation))
         });
+        self.details = true;
         match result {
             Ok((host, operation)) => {
                 let action = if install && remote::guest_server::enabled() {
@@ -117,16 +118,16 @@ impl Machines {
                 self.pending = Some((host, operation));
                 self.update_controls();
             }
-            Err(error) => self.message(&error),
+            Err(error) => {
+                self.update_controls();
+                self.error(&error);
+            }
         }
     }
 
     pub fn tick(&mut self) -> Option<(Host, Vec<App>)> {
         if self.table.selectedRow() != self.selection {
             self.selection_changed();
-        }
-        if !self.progress.isHidden() {
-            self.swing_progress();
         }
         self.poll_runtime();
         if !self.vms.is_empty() {
@@ -166,7 +167,10 @@ impl Machines {
                         let host = host.clone();
                         let desktop = vm_run::wait_for_desktop(host.clone());
                         self.pending = Some((host, Operation::WaitingForDesktop(desktop)));
-                        self.message("Waiting for the Omarchy desktop…");
+                        self.message(
+                            "Waiting for the Omarchy desktop. First boot can take a few minutes.",
+                        );
+                        self.update_controls();
                         return None;
                     }
                     Err(error) => Err(error),
@@ -185,6 +189,7 @@ impl Machines {
                         self.message("Installing the bridge agent…");
                         self.pending =
                             Some((host.clone(), Operation::Installing(Instant::now(), task)));
+                        self.update_controls();
                         return None;
                     }
                     Err(error) => Err(error),
@@ -199,6 +204,7 @@ impl Machines {
                     Ok(check) => {
                         self.message("Bridge agent installed. Checking desktop apps…");
                         self.pending = Some((host.clone(), Operation::Checking(check)));
+                        self.update_controls();
                         return None;
                     }
                     Err(error) => Err(error),
@@ -267,11 +273,8 @@ impl Machines {
                     }
                     (Host::Ssh(_), _) => " Check SSH key login and host trust in Terminal.",
                 };
-                eprintln!(
-                    "omarchy-launchpad: Connect to {} failed. {error}",
-                    host.name()
-                );
-                self.message(&format!("{error}{help}"));
+                eprintln!("omsubsys: Connect to {} failed. {error}", host.name());
+                self.error(&format!("{error}{help}"));
                 None
             }
         }

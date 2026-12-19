@@ -1,5 +1,5 @@
 #!/bin/bash
-# Connect Launchpad to the signed Try Omarchy runtime on an Apple silicon Mac.
+# Connect omsubsys to the signed Try Omarchy runtime on an Apple silicon Mac.
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir/.."
@@ -84,5 +84,5 @@ if [[ $1 == provision ]]; then
     echo 'Return to Manage Machines and click Connect.'
 else
     cargo run --quiet --locked -- --select-target "$target"
-    echo 'Open Launchpad or press Refresh.'
+    echo 'Open omsubsys or press Refresh.'
 fi

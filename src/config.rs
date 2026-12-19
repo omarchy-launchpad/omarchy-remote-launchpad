@@ -6,9 +6,10 @@ use std::{
 
 #[cfg(test)]
 pub fn playground() -> bool {
-    env::var_os("OMARCHY_LAUNCHPAD_PLAYGROUND").is_some()
+    env::var_os("OMSUBSYS_PLAYGROUND").is_some()
 }
 
+// Keep the existing on-disk profile so upgrades find saved machines and VM disks.
 const FILE: &str = "omarchy-launchpad.local";
 
 pub fn directory() -> PathBuf {
@@ -70,10 +71,11 @@ impl Host {
     }
 
     pub fn path() -> PathBuf {
-        env::var_os("OMARCHY_LAUNCHPAD_CONFIG")
+        env::var_os("OMSUBSYS_CONFIG")
+            .or_else(|| env::var_os("OMARCHY_LAUNCHPAD_CONFIG"))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                // Both target/debug/omarchy-launchpad and dist/omarchy-launchpad.app live below the checkout.
+                // Both target/debug/omsubsys and dist/omsubsys.app live below the checkout.
                 let exe = env::current_exe().ok();
                 exe.as_deref()
                     .and_then(|p| {
@@ -164,7 +166,7 @@ impl Host {
         };
         #[cfg(test)]
         if matches!(self, Self::Ssh(_))
-            && let Some(path) = env::var_os("OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG")
+            && let Some(path) = env::var_os("OMSUBSYS_FIXTURE_SSH_CONFIG")
         {
             let path = PathBuf::from(path);
             if !probe {
@@ -219,7 +221,7 @@ pub fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
     fs::create_dir_all(parent)?;
-    let scratch = parent.join(format!(".omarchy-launchpad-{}", crate::remote::token()?));
+    let scratch = parent.join(format!(".omsubsys-{}", crate::remote::token()?));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

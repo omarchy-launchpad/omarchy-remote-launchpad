@@ -31,7 +31,7 @@ impl Machines {
     pub(super) fn prepare_new_vm(&mut self, machine: Machine, mut password: Vec<u8>) {
         if !remote::can_install_agent() {
             password.fill(0);
-            self.message(
+            self.error(
                 "Automatic setup needs the bundled bridge agent or an x11-bridge source checkout.",
             );
             return;
@@ -61,7 +61,7 @@ impl Machines {
             }
             Err(error) => {
                 password.fill(0);
-                self.message(&error);
+                self.error(&error);
             }
         }
     }
@@ -119,7 +119,7 @@ impl Machines {
                     .selected_vm_port()
                     .is_some_and(|port| runtime.queued.contains_key(&port))
                 {
-                    self.message(&format!("{error} Click Start VM to retry."));
+                    self.error(&format!("{error} Click Start VM to retry."));
                     self.update_controls();
                 }
                 return;
@@ -133,7 +133,7 @@ impl Machines {
                     .selected_vm_port()
                     .is_some_and(|port| runtime.queued.contains_key(&port))
                 {
-                    self.message("Could not prepare the Omarchy runtime. Click Start VM to retry.");
+                    self.error("Could not prepare the Omarchy runtime. Click Start VM to retry.");
                     self.update_controls();
                 }
                 return;
@@ -156,7 +156,7 @@ impl Machines {
                     self.vms.insert(port, run);
                 }
                 Err(error) if selected == Some(port) => {
-                    self.message(&format!("{error} Click Start VM to retry."));
+                    self.error(&format!("{error} Click Start VM to retry."));
                 }
                 Err(error) => eprintln!("{error}"),
             }
@@ -233,7 +233,11 @@ impl Machines {
         }
         if let Some(message) = message {
             if self.pending.is_none() {
-                self.message(&message);
+                if setup_failed {
+                    self.error(&format!("{message} Click Start VM to retry."));
+                } else {
+                    self.message(&message);
+                }
             }
             self.update_controls();
         }

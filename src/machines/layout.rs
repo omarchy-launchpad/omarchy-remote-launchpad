@@ -1,65 +1,106 @@
 //! Lays out each Manage Machines page and keeps controls in step with state.
 use super::{
-    Machines, NewMachine, PILL, mac_guest_username, text,
+    Machines, NewMachine,
+    connect::Operation,
+    mac_guest_username, text,
     vm::{VmState, vm_supported},
     vm_form::mac_keyboard_layout,
 };
 use crate::{
-    launcher::{GREEN, MUTED, SELECTION, color, mono, rect},
+    launcher::{GREEN, MUTED, color, rect},
     machine_store::MachineConnection,
     remote,
 };
 use objc2_app_kit::*;
 
 impl Machines {
-    // Each page has its own layout; hidden controls never leave holes in the list.
     fn layout_screen(&self, detail: bool, creating_vm: bool, vm: bool, busy: bool) {
         let editing = self.editing.is_some();
+        let advanced = creating_vm && self.editing_vm_options;
         let empty = !detail && self.table.numberOfRows() == 0;
+        let list_height = (self.table.numberOfRows() as f64 * 64.).clamp(80., 232.);
         let height = if empty {
-            300.
-        } else if detail && !editing {
-            400.
-        } else {
+            356.
+        } else if !detail {
+            256. + list_height
+        } else if busy {
+            330.
+        } else if advanced {
             540.
+        } else if creating_vm {
+            364.
+        } else if editing {
+            330.
+        } else {
+            400.
         };
-        self.window
-            .setContentSize(objc2_foundation::NSSize::new(520., height));
-        self.close.setFrame(rect(464., height - 48., 28., 28.));
-        self.title.setFrame(rect(28., height - 88., 440., 30.));
-        self.title.setFont(Some(&mono(22.)));
+        if self.window.contentView().unwrap().frame().size.height != height {
+            self.window
+                .setContentSize(objc2_foundation::NSSize::new(520., height));
+        }
+        self.close.setFrame(rect(464., height - 47., 28., 28.));
+        self.title.setFrame(rect(28., height - 86., 456., 36.));
         self.title
             .setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        self.back_button.setTitle(&text("‹ Machines"));
         self.back_button
-            .setFrame(rect(22., height - 46., 108., 26.));
-        self.subtitle.setFrame(rect(28., height - 130., 464., 34.));
+            .setTitle(&text(if self.table.numberOfRows() == 0 {
+                "‹ Setup"
+            } else {
+                "‹ Machines"
+            }));
+        self.back_button.setFrame(rect(20., height - 46., 92., 28.));
+        self.subtitle.setFrame(rect(28., height - 126., 464., 34.));
         let subtitle = match self.editing {
-            Some(NewMachine::Remote) => "Bring an existing Omarchy machine to your Mac.".into(),
-            Some(NewMachine::Vm) => "Start Docker Desktop. You can use the suggested settings or change them below.".into(),
-            None if detail => self
-                .selected()
-                .map(|m| format!("{} · {}", m.kind(), m.address()))
+            Some(NewMachine::Remote) => "Connect over SSH to open apps from an Omarchy machine you already use.".into(),
+            Some(NewMachine::Vm) => "Start Docker Desktop before creating your VM. omsubsys will set up Omarchy and open your apps when it’s ready.".into(),
+            None if detail => self.selected()
+                .map(|m| format!("{}  /  {}", m.kind(), m.address()))
                 .unwrap_or_default(),
-            None if empty && vm_supported() => {
-                "Set up Omarchy on this Mac to open Linux apps alongside your Mac apps.".into()
-            }
-            None if empty => {
-                "Local setup requires Apple silicon and macOS 15 or newer. You can connect to an existing Omarchy machine.".into()
-            }
-            None => "Choose where your apps run.".into(),
+            None if empty => "Choose where your Linux apps will run.".into(),
+            None => "Select a machine to open its apps or manage its settings.".into(),
         };
         self.subtitle.setStringValue(&text(&subtitle));
-        self.scroll.setFrame(rect(28., 164., 464., 232.));
-        self.add_remote.setTitle(&text(if empty {
-            "Use an existing machine"
-        } else {
-            "+ Add remote"
-        }));
+        let supports_vm = vm_supported();
+        for (index, (labels, heading, description)) in [
+            (
+                &self.local_option,
+                "On this Mac",
+                if supports_vm {
+                    "Create an Omarchy VM with settings sized for your Mac."
+                } else {
+                    "Requires Apple silicon and macOS 15 or newer."
+                },
+            ),
+            (
+                &self.ssh_option,
+                "Over SSH",
+                "Use an Omarchy machine you already have access to.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 149. - index as f64 * 84.;
+            self.option_backgrounds[index].setHidden(!empty);
+            self.option_backgrounds[index].setFrame(rect(28., y, 464., 74.));
+            for (label, value, frame) in [
+                (&labels[0], heading, rect(44., y + 46., 254., 20.)),
+                (&labels[1], description, rect(44., y + 8., 254., 34.)),
+            ] {
+                label.setHidden(!empty);
+                label.setFrame(frame);
+                label.setStringValue(&text(value));
+            }
+        }
+        self.scroll.setFrame(rect(28., 84., 464., list_height));
+        self.scroll.setHidden(detail || empty);
+        self.add_remote
+            .setTitle(&text(if empty { "Use SSH…" } else { "+ Add remote" }));
+        self.add_remote.setBordered(empty);
         self.add_remote.setFrame(if empty {
-            rect(28., 71., 185., 30.)
+            rect(318., 85., 158., 34.)
         } else {
-            rect(28., 116., 216., 38.)
+            rect(24., height - 164., 216., 32.)
         });
         self.create_vm.setTitle(&text(if empty {
             "Set up Omarchy"
@@ -67,108 +108,138 @@ impl Machines {
             "+ Create VM"
         }));
         self.create_vm.setFrame(if empty {
-            rect(28., 110., 185., 34.)
+            rect(318., 169., 158., 34.)
         } else {
-            rect(260., 116., 232., 38.)
+            rect(260., height - 164., 232., 32.)
         });
         self.create_vm.setBordered(empty);
-        let tint = (!empty).then(|| color(GREEN));
-        self.create_vm.setContentTintColor(tint.as_deref());
-        self.create_vm.setAlignment(NSTextAlignment::Center);
-        self.scroll.setHidden(detail || empty);
-        let (feedback_y, feedback_height) = if self.confirming_removal {
-            (198., 64.)
+        self.create_vm
+            .setContentTintColor((!empty).then(|| color(GREEN)).as_deref());
+        self.footer_rule.setFrame(rect(28., 69., 464., 1.));
+        let feedback_frame = if busy && detail {
+            rect(28., 80., 464., 62.)
+        } else if self.confirming_removal {
+            rect(28., 178., 464., 72.)
         } else if empty {
-            (16., 44.)
+            rect(28., 20., 464., 42.)
         } else if editing {
-            (if creating_vm { 40. } else { 150. }, 48.)
+            rect(28., 74., 464., 40.)
         } else if detail {
-            (66., 44.)
+            rect(28., 78., 464., 62.)
         } else {
-            (68., 32.)
+            rect(28., 59., 464., 22.)
         };
-        // The bar sweeps along the top line and the log text sits under it.
-        let bar = if busy { 14. } else { 0. };
-        self.feedback
-            .setFrame(rect(28., feedback_y, 464., feedback_height - bar));
-        self.progress_y.set(feedback_y + feedback_height - 8.);
-        self.swing_progress();
-        self.vm_status.setFrame(rect(28., 214., 464., 48.));
-        self.input.setFrame(if editing {
-            rect(28., 344., 464., 30.)
+        self.feedback.setFrame(feedback_frame);
+        self.footer_rule.setHidden(empty || !detail);
+        self.operation_title.setHidden(!busy || !detail);
+        self.operation_title.setFrame(rect(28., 175., 464., 24.));
+        self.progress.setFrame(if detail {
+            rect(28., 151., 464., 14.)
         } else {
-            rect(
-                28.,
-                158.,
-                if self.setup_vm.isHidden() { 464. } else { 300. },
-                30.,
-            )
+            rect(28., 76., 464., 8.)
         });
-        self.guest_user.setFrame(rect(28., 280., 464., 30.));
-        self.guest_password.setFrame(rect(28., 216., 464., 30.));
+        self.vm_status.setFrame(if busy {
+            rect(28., 28., 464., 36.)
+        } else {
+            rect(28., 222., 464., 45.)
+        });
+        let input_y = if advanced {
+            322.
+        } else if editing {
+            148.
+        } else {
+            173.
+        };
+        self.input.setFrame(rect(
+            28.,
+            input_y,
+            if self.setup_vm.isHidden() { 464. } else { 300. },
+            28.,
+        ));
+        self.guest_user.setFrame(rect(28., 255., 220., 28.));
+        self.guest_password.setFrame(rect(272., 255., 220., 28.));
         for (index, (slider, value)) in self.specs.iter().zip(&self.spec_values).enumerate() {
             let x = 28. + index as f64 * 160.;
-            slider.setFrame(rect(x, 156., 144., 24.));
-            value.setFrame(rect(x, 134., 144., 18.));
+            slider.setFrame(rect(x, 203., 144., 24.));
+            value.setFrame(rect(x, 180., 144., 18.));
         }
-        for field in [&*self.input, &*self.guest_user, &*self.guest_password] {
-            field.setDrawsBackground(true);
-            field.setBackgroundColor(Some(&color(SELECTION)));
-        }
+        let label_frames = [
+            rect(28., input_y + 32., 464., 18.),
+            rect(28., 287., 220., 18.),
+            rect(272., 287., 220., 18.),
+        ];
         let labels = [
-            if editing {
-                if creating_vm {
-                    "VM NAME"
-                } else {
-                    "SSH ADDRESS"
-                }
+            if creating_vm {
+                "VM name"
+            } else if editing {
+                "SSH destination"
             } else {
                 "Guest username"
             },
-            "GUEST USERNAME",
-            "PASSWORD · OPTIONAL",
-            "CPUS · MEMORY · DISK",
+            "Guest username",
+            "Guest password (optional)",
         ];
         for (index, label) in self.field_labels.iter().enumerate() {
-            let y = if editing {
-                380. - index as f64 * 64.
-            } else {
-                194.
-            };
-            label.setFrame(rect(28., y, 464., 18.));
-            label.setFont(Some(&mono(11.)));
-            label.setStringValue(&text(labels[index]));
-            label.setHidden(if index == 0 {
-                !detail || (!editing && !vm) || self.confirming_removal
-            } else {
-                !creating_vm
+            label.setHidden(match index {
+                0 => {
+                    !detail
+                        || busy
+                        || self.confirming_removal
+                        || (!editing && !vm)
+                        || (creating_vm && !advanced)
+                }
+                _ => !advanced,
             });
+            if let Some((frame, title)) = label_frames.get(index).zip(labels.get(index)) {
+                label.setFrame(*frame);
+                label.setStringValue(&text(title));
+            }
         }
-        self.hint.setFrame(if creating_vm {
-            rect(28., 92., 270., 46.)
+        self.vm_identity.setHidden(!creating_vm || advanced);
+        self.vm_identity.setFrame(rect(28., 211., 464., 24.));
+        if creating_vm && !advanced {
+            self.vm_identity.setStringValue(&text(&format!(
+                "{}  /  Guest: {}",
+                self.input.stringValue(),
+                self.guest_user.stringValue(),
+            )));
+        }
+        self.vm_summary.setHidden(!creating_vm || advanced);
+        self.vm_summary.setFrame(rect(28., 185., 464., 24.));
+        self.vm_options.setHidden(!creating_vm);
+        self.vm_options.setTitle(&text(if advanced {
+            "Hide settings"
+        } else {
+            "Customize settings…"
+        }));
+        self.vm_options.setFrame(rect(20., 20., 164., 34.));
+        self.hint.setFrame(if advanced {
+            rect(28., 132., 464., 37.)
+        } else if creating_vm {
+            rect(28., 134., 464., 39.)
         } else if editing {
-            rect(28., 274., 464., 40.)
+            rect(28., 116., 464., 29.)
         } else if vm {
-            rect(28., 114., 464., 40.)
+            rect(28., 140., 464., 33.)
         } else {
-            rect(28., 206., 464., 48.)
+            rect(28., 232., 464., 48.)
         });
+        let primary = rect(306., 20., 186., 34.);
         self.open_vm.setFrame(if detail {
-            rect(350., 24., 142., 30.)
+            primary
         } else {
-            rect(260., 24., 232., 38.)
+            rect(260., 20., 232., 36.)
         });
-        self.open_vm.setContentTintColor(Some(&color(GREEN)));
-        self.setup_vm.setFrame(rect(340., 158., 152., 30.));
-        self.install.setFrame(rect(198., 24., 142., 30.));
-        self.cancel.setFrame(rect(350., 24., 142., 30.));
-        self.details_button.setFrame(rect(28., 24., 216., 38.));
+        self.setup_vm.setFrame(rect(340., 169., 152., 34.));
+        self.install.setFrame(rect(138., 20., 154., 34.));
+        self.cancel.setFrame(primary);
+        self.details_button.setFrame(rect(28., 20., 216., 36.));
         self.remove.setTitle(&text(if self.confirming_removal {
             "Confirm remove"
         } else {
             "Remove…"
         }));
-        self.remove.setFrame(rect(28., 24., 160., 30.));
+        self.remove.setFrame(rect(28., 20., 104., 34.));
         let removal_color = if self.confirming_removal {
             NSColor::systemRedColor()
         } else {
@@ -176,22 +247,11 @@ impl Machines {
         };
         self.remove.setContentTintColor(Some(&removal_color));
         self.connect.setFrame(if detail {
-            rect(350., 24., 142., 30.)
+            primary
         } else {
-            rect(260., 24., 232., 38.)
+            rect(260., 20., 232., 36.)
         });
-        self.connect.setAlignment(NSTextAlignment::Center);
-        self.connect.setContentTintColor(Some(&color(GREEN)));
-        self.save
-            .setFrame(rect(310., if creating_vm { 96. } else { 206. }, 182., 34.));
-    }
-
-    /// Ease the green pill back and forth across the status line.
-    pub(super) fn swing_progress(&self) {
-        let phase = self.progress_started.elapsed().as_secs_f64() * std::f64::consts::PI / 0.9;
-        let x = 28. + (464. - PILL) * (0.5 - 0.5 * phase.cos());
-        self.progress
-            .setFrame(rect(x, self.progress_y.get(), PILL, 4.));
+        self.save.setFrame(primary);
     }
 
     pub(super) fn update_controls(&self) {
@@ -208,11 +268,11 @@ impl Machines {
             .to_owned()
         } else if show_details {
             selected.as_ref().map_or_else(
-                || "MACHINE DETAILS".to_owned(),
+                || "Machine settings".to_owned(),
                 |machine| machine.name.clone(),
             )
         } else if self.table.numberOfRows() == 0 {
-            "Welcome to Omarchy Launchpad".to_owned()
+            "Set up omsubsys".to_owned()
         } else {
             "Your machines".to_owned()
         };
@@ -225,14 +285,18 @@ impl Machines {
         self.scroll.setHidden(show_details);
         self.add_remote.setHidden(show_details);
         self.create_vm.setHidden(show_details);
-        self.remove
-            .setHidden(!show_details || editing || selected.is_none());
         let creating_vm = self.editing == Some(NewMachine::Vm);
-        let vm_state = selected.as_ref().and_then(|machine| self.vm_state(machine));
+        let vm_state = selected
+            .as_ref()
+            .filter(|_| !editing)
+            .and_then(|machine| self.vm_state(machine));
         let vm = vm_state.is_some();
         let remote = selected.is_some() && !vm;
         let usable = idle && !self.confirming_removal;
         let busy = !self.confirming_removal && (!idle || vm_state == Some(VmState::Starting));
+        let advanced = creating_vm && self.editing_vm_options;
+        self.remove
+            .setHidden(!show_details || editing || selected.is_none() || busy);
         let vm_setup_needed = selected
             .as_ref()
             .is_some_and(|machine| self.vm_setup_needed(machine));
@@ -245,24 +309,36 @@ impl Machines {
             .setEnabled(idle && self.load_error.is_none());
         self.create_vm
             .setEnabled(idle && self.load_error.is_none() && vm_supported());
-        self.create_vm.setKeyEquivalent(&text(
-            if !show_details && self.table.numberOfRows() == 0 && self.create_vm.isEnabled() {
+        let onboarding = !show_details && self.table.numberOfRows() == 0;
+        self.create_vm
+            .setKeyEquivalent(&text(if onboarding && self.create_vm.isEnabled() {
+                "\r"
+            } else {
+                ""
+            }));
+        self.add_remote.setKeyEquivalent(&text(
+            if onboarding && !vm_supported() && self.add_remote.isEnabled() {
                 "\r"
             } else {
                 ""
             },
         ));
-        self.input
-            .setHidden(!show_details || (!editing && !vm) || self.confirming_removal);
+        self.input.setHidden(
+            !show_details
+                || busy
+                || (!editing && !vm)
+                || self.confirming_removal
+                || (creating_vm && !advanced),
+        );
         self.input.setEnabled(usable);
-        self.guest_user.setHidden(!show_details || !creating_vm);
-        self.guest_password.setHidden(!show_details || !creating_vm);
+        self.guest_user.setHidden(!advanced);
+        self.guest_password.setHidden(!advanced);
         for slider in &self.specs {
-            slider.setHidden(!show_details || !creating_vm);
+            slider.setHidden(!advanced);
             slider.setEnabled(idle);
         }
         for value in &self.spec_values {
-            value.setHidden(!show_details || !creating_vm);
+            value.setHidden(!advanced);
         }
         self.table.setEnabled(idle && !editing);
         self.save.setHidden(!show_details || !editing);
@@ -290,6 +366,7 @@ impl Machines {
         self.setup_vm.setHidden(
             !show_details
                 || editing
+                || busy
                 || !vm_setup_needed
                 || start_primary
                 || self.confirming_removal,
@@ -298,13 +375,17 @@ impl Machines {
         self.install.setHidden(
             !show_details
                 || editing
+                || busy
                 || !remote
                 || !remote::can_install_agent()
                 || self.confirming_removal,
         );
         self.install.setEnabled(usable);
-        let show_connect =
-            !editing && selected.is_some() && !start_primary && !self.confirming_removal;
+        let show_connect = !editing
+            && selected.is_some()
+            && !start_primary
+            && !self.confirming_removal
+            && (!show_details || !busy);
         let retry_agent = self
             .selected_vm_port()
             .is_some_and(|port| self.repair_agent.contains(&port));
@@ -343,14 +424,34 @@ impl Machines {
             self.vm_status
                 .setStringValue(&text(&format!("VM status: {state}\nAccess: {access}")));
         }
-        self.progress.setHidden(!busy);
+        if busy == self.progress.isHidden() {
+            self.progress.setHidden(!busy);
+            if busy {
+                // SAFETY: These AppKit actions accept a nil sender.
+                unsafe { self.progress.startAnimation(None) };
+            } else {
+                unsafe { self.progress.stopAnimation(None) };
+            }
+        }
+        let phase = match self.pending.as_ref().map(|(_, operation)| operation) {
+            Some(Operation::PreparingVm(_)) => "Preparing your VM",
+            Some(Operation::WaitingForDesktop(_)) => "Starting Omarchy",
+            Some(Operation::Installing(..)) => "Setting up app access",
+            Some(Operation::Checking(_)) => "Loading desktop apps",
+            None => "Starting your VM",
+        };
+        self.operation_title.setStringValue(&text(phase));
 
         let hint = match self.editing {
             Some(NewMachine::Remote) => {
-                "Enter an SSH alias or user@host. Verify the host key and set up key-based login in Terminal."
+                "Use an SSH alias (such as studio) or user@host. First confirm key-based login in Terminal."
             }
-            // The password field carries this as a tooltip.
-            Some(NewMachine::Vm) => "",
+            Some(NewMachine::Vm) if advanced => {
+                "Leave the password blank to generate one for sign-in and sudo."
+            }
+            Some(NewMachine::Vm) => {
+                "omsubsys will generate a guest password. You can set your own in Customize settings."
+            }
             None if start_primary && !vm_supported() => {
                 "Starting a local VM requires Apple silicon and macOS 15 or newer."
             }
@@ -367,17 +468,18 @@ impl Machines {
             }
             None if vm => "",
             None if remote && remote::can_install_agent() => {
-                "Install the bridge agent if needed, then connect to load this machine's apps."
+                "If this machine needs the omsubsys bridge, choose Install agent."
             }
             None if remote => {
-                "Connect to load this machine's apps. The bridge agent must already be installed on the host."
+                "The omsubsys bridge agent must already be installed on this machine."
             }
             None => "Add an SSH machine or create an Omarchy VM.",
         };
         let mut hint = hint.to_owned();
-        if matches!(selected.as_ref().map(|machine| &machine.connection),
+        if !editing
+            && !busy
+            && matches!(selected.as_ref().map(|machine| &machine.connection),
                 Some(MachineConnection::Vm { user, .. }) if vm_supported() && user.is_empty())
-            && !creating_vm
         {
             let username = mac_guest_username();
             if !username.is_empty() {
@@ -388,7 +490,7 @@ impl Machines {
             }
         }
         self.hint
-            .setHidden(!show_details || self.confirming_removal);
+            .setHidden(!show_details || busy || self.confirming_removal);
         self.layout_screen(show_details, creating_vm, vm, busy);
         self.hint.setStringValue(&text(&hint));
         self.hint.setToolTip(Some(&text(&hint)));

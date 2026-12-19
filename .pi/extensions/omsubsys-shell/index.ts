@@ -9,8 +9,8 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Container, matchesKey, type SelectItem, SelectList, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
-const TOOL_NAME = "olaunchpad_shell";
-const WIDGET_NAME = "olaunchpad-shell";
+const TOOL_NAME = "omsubsys_shell";
+const WIDGET_NAME = "omsubsys-shell";
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURE_LINES = 10_000;
 
@@ -39,7 +39,7 @@ interface ToolDetails {
 const Parameters = Type.Object({
 	action: StringEnum(
 		["start", "restart", "stop", "status", "logs", "errors", "show", "launch", "troubleshoot"] as const,
-		{ description: "Dev-process or launchpad operation" },
+		{ description: "Dev-process or launcher operation" },
 	),
 	query: Type.Optional(
 		Type.String({ description: "Application name or desktop ID to search for and launch" }),
@@ -65,7 +65,7 @@ function actionLabel(action: Action): string {
 		status: "Check status",
 		logs: "View live logs",
 		errors: "View error history",
-		show: "Show Launchpad",
+		show: "Show omsubsys",
 		launch: "Launch application",
 		troubleshoot: "Run diagnostics",
 	}[action];
@@ -79,7 +79,7 @@ function actionGlyph(action: Action): string {
 	return "●";
 }
 
-export default function olaunchpadShell(pi: ExtensionAPI) {
+export default function omsubsysShell(pi: ExtensionAPI) {
 	let cwd = "";
 	let child: ChildProcessWithoutNullStreams | undefined;
 	let state: ProcessState = "stopped";
@@ -89,7 +89,7 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 	let partialLine = "";
 	let generation = 0;
 	let sessionContext: ExtensionContext | undefined;
-	let logPath = join(tmpdir(), "olaunchpad-shell.log");
+	let logPath = join(tmpdir(), "omsubsys-shell.log");
 
 	function liveAppPid(): number | undefined {
 		if (!appPid) return undefined;
@@ -127,13 +127,13 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 		if (!ctx?.hasUI) return;
 		const color = state === "running" ? "success" : state === "failed" ? "error" : "warning";
 		const dot = state === "running" ? "●" : state === "failed" ? "×" : "◌";
-		ctx.ui.setStatus(WIDGET_NAME, ctx.ui.theme.fg(color, `${dot} launchpad ${state}`));
+		ctx.ui.setStatus(WIDGET_NAME, ctx.ui.theme.fg(color, `${dot} omsubsys ${state}`));
 		ctx.ui.setWidget(
 			WIDGET_NAME,
 			[
 				ctx.ui.theme.fg(color, `${dot} `) +
-					ctx.ui.theme.fg("accent", "Launchpad") +
-					ctx.ui.theme.fg("dim", `  ${statusText()}  ·  /olaunchpad`),
+					ctx.ui.theme.fg("accent", "omsubsys") +
+					ctx.ui.theme.fg("dim", `  ${statusText()}  ·  /omsubsys`),
 			],
 			{ placement: "belowEditor" },
 		);
@@ -161,12 +161,12 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 		}
 
 		for (const line of complete.split("\n")) {
-			const match = line.match(/omarchy-launchpad dev process (\d+)/);
+			const match = line.match(/omsubsys dev process (\d+)/);
 			if (match) {
 				appPid = Number(match[1]);
 				state = "running";
 				updateUi();
-			} else if (/omarchy-launchpad exited with status|omarchy-launchpad is already running/.test(line)) {
+			} else if (/omsubsys exited with status|omsubsys is already running/.test(line)) {
 				appPid = undefined;
 				if (child) state = "starting";
 				updateUi();
@@ -182,8 +182,8 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 		if (!child) throw new Error(`make dev is not running (${statusText()})`);
 		if (!liveAppPid()) {
 			throw new Error(
-				`Timed out waiting for the omarchy-launchpad app (${statusText()}). ` +
-					"Check for another make dev/omarchy-launchpad instance and inspect the logs.",
+				`Timed out waiting for the omsubsys app (${statusText()}). ` +
+					"Check for another make dev/omsubsys instance and inspect the logs.",
 			);
 		}
 	}
@@ -207,13 +207,13 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 
 	async function start(): Promise<string> {
 		if (child) return `Already running: ${statusText()}`;
-		if (process.platform !== "darwin") throw new Error("olaunchpad-shell requires macOS");
+		if (process.platform !== "darwin") throw new Error("omsubsys-shell requires macOS");
 		if (!existsSync(join(cwd, "Makefile"))) throw new Error(`No Makefile in ${cwd}`);
 		const externalPid = await findExternalWatcher();
 		if (externalPid) {
 			throw new Error(
 				`Another make dev watcher already owns this checkout (PID ${externalPid}). ` +
-					"Stop it before asking olaunchpad-shell to start, so rebuilds do not race.",
+					"Stop it before asking omsubsys-shell to start, so rebuilds do not race.",
 			);
 		}
 
@@ -235,17 +235,17 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 		child = proc;
 		proc.stdout.on("data", record);
 		proc.stderr.on("data", record);
-		proc.on("error", (error) => record(`olaunchpad-shell: ${error.message}\n`));
+		proc.on("error", (error) => record(`omsubsys-shell: ${error.message}\n`));
 		proc.on("close", (code, signal) => {
 			if (generation !== thisGeneration) return;
-			record(`olaunchpad-shell: make dev exited (${code ?? signal ?? "unknown"})\n`);
+			record(`omsubsys-shell: make dev exited (${code ?? signal ?? "unknown"})\n`);
 			lastExitCode = code;
 			child = undefined;
 			appPid = undefined;
 			state = state === "stopping" ? "stopped" : "failed";
 			updateUi();
 			if (state === "failed" && sessionContext?.hasUI) {
-				sessionContext.ui.notify("olaunchpad make dev exited; inspect /olaunchpad logs", "error");
+				sessionContext.ui.notify("omsubsys make dev exited; inspect /omsubsys logs", "error");
 			}
 		});
 
@@ -280,7 +280,7 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 			}
 			await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
 		}
-		return "Stopped make dev and its omarchy-launchpad child process.";
+		return "Stopped make dev and its omsubsys child process.";
 	}
 
 	async function restart(): Promise<string> {
@@ -292,13 +292,13 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 	async function show(signal?: AbortSignal): Promise<string> {
 		if (!child) await start();
 		await waitForApp();
-		const binary = join(cwd, "target/debug/omarchy-launchpad");
+		const binary = join(cwd, "target/debug/omsubsys");
 		if (!existsSync(binary)) throw new Error(`Missing ${binary}; make dev has not completed a build`);
 		const result = await pi.exec(binary, [], { cwd, signal, timeout: 5_000 });
 		if (result.code !== 0) {
-			throw new Error(`Could not show the launchpad: ${result.stderr || result.stdout || `exit ${result.code}`}`);
+			throw new Error(`Could not show omsubsys: ${result.stderr || result.stdout || `exit ${result.code}`}`);
 		}
-		return "omarchy-launchpad is visible and its search field is focused.";
+		return "omsubsys is visible and its search field is focused.";
 	}
 
 	async function launch(query: string, signal?: AbortSignal): Promise<string> {
@@ -306,13 +306,13 @@ export default function olaunchpadShell(pi: ExtensionAPI) {
 		if (!trimmed) throw new Error("launch requires a non-empty query");
 		await show(signal);
 		const pid = liveAppPid();
-		if (!pid) throw new Error("omarchy-launchpad exited before launchpad automation could run");
+		if (!pid) throw new Error("omsubsys exited before launcher automation could run");
 		const script = `on run argv
   set appQuery to item 1 of argv
   set appPid to (item 2 of argv) as integer
   tell application "System Events"
     set matches to every process whose unix id is appPid
-    if (count of matches) is 0 then error "omarchy-launchpad process not found"
+    if (count of matches) is 0 then error "omsubsys process not found"
     tell item 1 of matches
       set frontmost to true
       delay 0.2
@@ -330,7 +330,7 @@ end run`;
 		});
 		if (result.code !== 0) {
 			throw new Error(
-				`Launchpad automation failed: ${result.stderr || result.stdout || `exit ${result.code}`}. ` +
+				`omsubsys automation failed: ${result.stderr || result.stdout || `exit ${result.code}`}. ` +
 					"Grant Accessibility permission to the terminal running pi, then retry.",
 			);
 		}
@@ -449,13 +449,13 @@ end run`;
 
 	pi.registerTool({
 		name: TOOL_NAME,
-		label: "Olaunchpad Shell",
+		label: "omsubsys Shell",
 		description:
-			"Control the repository's long-running make dev process, inspect current or historical logs, show omarchy-launchpad, and launch an application through its search UI. Log output is tail-truncated before being returned.",
-		promptSnippet: "Start, restart, inspect, and interactively test the Omarchy Remote Launchpad dev app",
+			"Control the repository's long-running make dev process, inspect current or historical logs, show omsubsys, and launch an application through its search UI. Log output is tail-truncated before being returned.",
+		promptSnippet: "Start, restart, inspect, and interactively test the Omarchy Subsystem dev app",
 		promptGuidelines: [
-			"Use olaunchpad_shell rather than starting a second make dev watcher; use its restart action after lifecycle changes.",
-			"Use olaunchpad_shell troubleshooting output as evidence and remember that errors.txt is append-only and can contain stale failures.",
+			"Use omsubsys_shell rather than starting a second make dev watcher; use its restart action after lifecycle changes.",
+			"Use omsubsys_shell troubleshooting output as evidence and remember that errors.txt is append-only and can contain stale failures.",
 		],
 		parameters: Parameters,
 		async execute(_toolCallId, params, signal, onUpdate) {
@@ -471,7 +471,7 @@ end run`;
 		renderCall(args, theme) {
 			const query = args.query ? `  ${JSON.stringify(args.query)}` : "";
 			return new Text(
-				theme.fg("toolTitle", theme.bold(`${actionGlyph(args.action)} Launchpad`)) +
+				theme.fg("toolTitle", theme.bold(`${actionGlyph(args.action)} omsubsys`)) +
 					theme.fg("muted", `  ${actionLabel(args.action)}`) +
 					theme.fg("dim", query),
 				0,
@@ -503,7 +503,7 @@ end run`;
 					summary = context.args.query ? `Launched ${context.args.query}` : actionLabel(action);
 					break;
 				case "show":
-					summary = "Launchpad focused";
+					summary = "omsubsys focused";
 					break;
 				default:
 					summary = actionLabel(action);
@@ -522,8 +522,8 @@ end run`;
 		},
 	});
 
-	pi.registerCommand("olaunchpad", {
-		description: "Open the Launchpad control center",
+	pi.registerCommand("omsubsys", {
+		description: "Open the omsubsys control center",
 		getArgumentCompletions(prefix) {
 			const actions = ["start", "restart", "stop", "status", "logs", "errors", "show", "launch", "troubleshoot"];
 			const items = actions.filter((action) => action.startsWith(prefix)).map((action) => ({ value: action, label: action }));
@@ -533,11 +533,11 @@ end run`;
 			let [action, ...rest] = rawArgs.trim().split(/\s+/);
 			if (!action) {
 				if (ctx.mode !== "tui") {
-					ctx.ui.notify("/olaunchpad requires an action outside interactive mode", "warning");
+					ctx.ui.notify("/omsubsys requires an action outside interactive mode", "warning");
 					return;
 				}
 				const menuItems: SelectItem[] = [
-					{ value: "show", label: "Show Launchpad", description: "Bring the app forward and focus search" },
+					{ value: "show", label: "Show omsubsys", description: "Bring the app forward and focus search" },
 					{ value: "launch", label: "Launch application", description: "Search and activate the first match" },
 					{ value: "logs", label: "Live logs", description: "Inspect output from the current watcher" },
 					{ value: "errors", label: "Error history", description: "Inspect append-only errors.txt" },
@@ -552,7 +552,7 @@ end run`;
 							panel.addChild(new DynamicBorder((text: string) => theme.fg("borderAccent", text)));
 							panel.addChild(
 								new Text(
-									theme.fg("accent", theme.bold("  ◉ Launchpad Control Center")) +
+									theme.fg("accent", theme.bold("  ◉ omsubsys Control Center")) +
 									"\n" +
 									theme.fg("dim", `  ${statusText()}`),
 									0,
@@ -588,7 +588,7 @@ end run`;
 			}
 			if (!action) return;
 			if (!["start", "restart", "stop", "status", "logs", "errors", "show", "launch", "troubleshoot"].includes(action)) {
-				ctx.ui.notify(`Unknown olaunchpad action: ${action}`, "error");
+				ctx.ui.notify(`Unknown omsubsys action: ${action}`, "error");
 				return;
 			}
 			if (action === "launch" && rest.length === 0) {
@@ -618,7 +618,7 @@ end run`;
 		sessionContext = ctx;
 		logPath = join(
 			tmpdir(),
-			`olaunchpad-shell-${createHash("sha1").update(cwd).digest("hex").slice(0, 10)}.log`,
+			`omsubsys-shell-${createHash("sha1").update(cwd).digest("hex").slice(0, 10)}.log`,
 		);
 		updateUi();
 	});

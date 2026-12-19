@@ -38,23 +38,23 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     steps:
-      - name: Check out launchpad
+      - name: Check out omsubsys
         uses: actions/checkout@v4
         with:
-          path: omarchy-remote-launchpad
+          path: omsubsys
 
       - name: Read bridge revision
         id: bridge
         # Cargo.lock pins the bridge protocol; build the agent from the same commit.
         run: |
-          rev=$(sed -n 's|^source = "git+https://github.com/omarchy-launchpad/x11-bridge.git?rev=.*#\(.*\)"$|\1|p' omarchy-remote-launchpad/Cargo.lock)
+          rev=$(sed -n 's|^source = "git+https://github.com/omsubsys/x11-bridge.git?rev=.*#\(.*\)"$|\1|p' omsubsys/Cargo.lock)
           test -n "$rev" || { echo "x11-bridge-protocol git source not found in Cargo.lock" >&2; exit 1; }
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
 
       - name: Check out pinned x11-bridge
         uses: actions/checkout@v4
         with:
-          repository: omarchy-launchpad/x11-bridge
+          repository: omsubsys/x11-bridge
           ref: ${{ steps.bridge.outputs.rev }}
           path: x11-bridge
 
@@ -69,22 +69,22 @@ jobs:
 
       - name: Read pinned guest server revision
         id: server
-        working-directory: omarchy-remote-launchpad
+        working-directory: omsubsys
         run: |
-          rev=$(cat .github/launchpad-server-rev)
+          rev=$(cat .github/guest-server-rev)
           [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
 
       - name: Check out pinned guest server
         uses: actions/checkout@v4
         with:
-          repository: omarchy-launchpad/launchpad-server
+          repository: omsubsys/server
           ref: ${{ steps.server.outputs.rev }}
-          path: launchpad-server
+          path: guest-server
           persist-credentials: false
 
       - name: Build and checksum static guest server
-        working-directory: launchpad-server
+        working-directory: guest-server
         env:
           ARCH: ${{ matrix.arch }}
           SERVER_REVISION: ${{ steps.server.outputs.rev }}
@@ -94,8 +94,13 @@ jobs:
           target="$ARCH-unknown-linux-musl"
           rustup target add "$target"
           cargo build --release --locked --target "$target"
-          binary="launchpad-server-$ARCH"
-          cp "target/$target/release/launchpad-server" "../x11-bridge/$binary"
+          binary="omsubsys-server-$ARCH"
+          executable="target/$target/release/omsubsys-server"
+          # The current pin predates the executable rename.
+          if [[ ! -x "$executable" ]]; then
+            executable="target/$target/release/launchpad-server"
+          fi
+          cp "$executable" "../x11-bridge/$binary"
           cd ../x11-bridge
           "./$binary" --version
           sha256sum "$binary" > "$binary.sha256"
@@ -106,8 +111,8 @@ jobs:
           name: linux-agent-${{ matrix.arch }}
           path: |
             x11-bridge/x11-bridge-agent-${{ matrix.arch }}
-            x11-bridge/launchpad-server-${{ matrix.arch }}
-            x11-bridge/launchpad-server-${{ matrix.arch }}.sha256
+            x11-bridge/omsubsys-server-${{ matrix.arch }}
+            x11-bridge/omsubsys-server-${{ matrix.arch }}.sha256
           if-no-files-found: error
 
   build-and-release:
@@ -116,14 +121,14 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Check out launchpad
+      - name: Check out omsubsys
         uses: actions/checkout@v4
         with:
-          path: omarchy-remote-launchpad
+          path: omsubsys
 
       - name: Select build channel
         id: release
-        working-directory: omarchy-remote-launchpad
+        working-directory: omsubsys
         shell: bash
         run: |
           set -euo pipefail
@@ -154,10 +159,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: omarchy-remote-launchpad
+          workspaces: omsubsys
 
       - name: Check and test
-        working-directory: omarchy-remote-launchpad
+        working-directory: omsubsys
         run: |
           make check
           make test
@@ -166,35 +171,35 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: linux-agent-*
-          path: omarchy-remote-launchpad/dist/linux-agents
+          path: omsubsys/dist/linux-agents
           merge-multiple: true
 
       - name: Build disk image
-        working-directory: omarchy-remote-launchpad
+        working-directory: omsubsys
         env:
           VERSION: ${{ steps.release.outputs.version }}
-          OMARCHY_LAUNCHPAD_LINUX_AGENTS: dist/linux-agents
+          OMSUBSYS_LINUX_AGENTS: dist/linux-agents
         run: |
           for arch in aarch64 x86_64; do
-            test -s "dist/linux-agents/launchpad-server-$arch"
+            test -s "dist/linux-agents/omsubsys-server-$arch"
           done
           make dmg
-          mv dist/omarchy-launchpad.dmg "dist/omarchy-launchpad-${VERSION}-macos.dmg"
-          (cd dist && shasum -a 256 "omarchy-launchpad-${VERSION}-macos.dmg" > SHA256SUMS)
+          mv dist/omsubsys.dmg "dist/omsubsys-${VERSION}-macos.dmg"
+          (cd dist && shasum -a 256 "omsubsys-${VERSION}-macos.dmg" > SHA256SUMS)
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: omarchy-launchpad-${{ steps.release.outputs.version }}-macos
+          name: omsubsys-${{ steps.release.outputs.version }}-macos
           path: |
-            omarchy-remote-launchpad/dist/*.dmg
-            omarchy-remote-launchpad/dist/SHA256SUMS
+            omsubsys/dist/*.dmg
+            omsubsys/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish stable release
         if: steps.release.outputs.channel == 'stable'
-        working-directory: omarchy-remote-launchpad
+        working-directory: omsubsys
         env:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.release.outputs.version }}
@@ -211,7 +216,7 @@ jobs:
 
       - name: Publish rolling release
         if: steps.release.outputs.channel == 'bleeding-edge' || steps.release.outputs.channel == 'nightly'
-        working-directory: omarchy-remote-launchpad
+        working-directory: omsubsys
         env:
           CHANNEL: ${{ steps.release.outputs.channel }}
           SHA: ${{ github.sha }}

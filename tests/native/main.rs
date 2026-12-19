@@ -268,6 +268,7 @@ while :; do sleep 0.1; done
                 .unwrap();
             assert!(!progress.isHidden());
             assert!(has_visible_text("VM status: Starting"));
+            assert!(has_visible_text("Starting your VM"));
             assert!(!start.isEnabled());
             assert!(connect.isHidden());
             runtime.send(Ok(helper)).unwrap();
@@ -306,7 +307,7 @@ while :; do sleep 0.1; done
         assert_eq!(table.numberOfRows(), 0);
         assert!(scroll.isHidden(), "empty state has no reserved list space");
         assert!(connect.isHidden(), "empty list has nothing to connect to");
-        assert_eq!(panel.contentView().unwrap().frame().size.height, 300.);
+        assert_eq!(panel.contentView().unwrap().frame().size.height, 356.);
         assert!(!add.isHidden());
         assert!(!create.isHidden());
         assert!(!vm_dir.exists(), "removing a VM deletes its disk files");
@@ -330,6 +331,9 @@ while :; do sleep 0.1; done
             assert_no_text_button_overlap();
             unsafe { save.performClick(None) };
             assert!(!button("Connect").isHidden());
+            assert!(has_visible_text(
+                "SSH machine saved. Connect to load its apps."
+            ));
             unsafe { back.performClick(None) };
             assert!(!scroll.isHidden());
             assert!(!connect.isHidden());
@@ -390,6 +394,16 @@ while :; do sleep 0.1; done
             assert!(save_vm.isBordered());
             assert_eq!(save_vm.keyEquivalent().to_string(), "\r");
             assert!(scroll.isHidden());
+            assert_eq!(panel.contentView().unwrap().frame().size.height, 364.);
+            assert!(has_visible_text("Start Docker Desktop"));
+            assert!(has_visible_text("GiB memory"));
+            assert!(
+                input.isHidden(),
+                "the default review keeps advanced fields collapsed"
+            );
+            assert_no_text_button_overlap();
+            let customize = button("Customize settings…");
+            unsafe { customize.performClick(None) };
             assert_eq!(panel.contentView().unwrap().frame().size.height, 540.);
             let password = subviews
                 .iter()
@@ -398,13 +412,21 @@ while :; do sleep 0.1; done
             assert!(!password.isHidden());
             assert_no_text_button_overlap();
             password.setStringValue(&text("discard-me"));
+            input.setStringValue(&text("Test VM"));
+            unsafe { customize.performClick(None) };
+            assert!(has_visible_text("Test VM"));
+            assert!(password.isHidden());
+            unsafe { customize.performClick(None) };
+            assert_eq!(password.stringValue().to_string(), "discard-me");
+            assert_eq!(input.stringValue().to_string(), "Test VM");
+            assert_eq!(back.title().to_string(), "‹ Setup");
             unsafe { back.performClick(None) };
             assert!(scroll.isHidden());
-            assert_eq!(panel.contentView().unwrap().frame().size.height, 300.);
+            assert_eq!(panel.contentView().unwrap().frame().size.height, 356.);
             assert_eq!(password.stringValue().to_string(), "");
             unsafe { create.performClick(None) };
             assert_eq!(input.stringValue().to_string(), "Omarchy");
-            if let Some(data) = std::env::var_os("OMARCHY_LAUNCHPAD_TEST_PROVISION_CACHE") {
+            if let Some(data) = std::env::var_os("OMSUBSYS_TEST_PROVISION_CACHE") {
                 let data = std::path::PathBuf::from(data);
                 assert!(
                     crate::config::vm_ssh_directory().starts_with(&data),
@@ -461,6 +483,28 @@ while :; do sleep 0.1; done
                         "successful VM connection queues the launchpad"
                     );
                 });
+                pump_until(&delegate, || window(mtm, "omsubsys").is_some());
+                delegate.with(|controller| {
+                    controller
+                        .launcher
+                        .search
+                        .setStringValue(&text("google-chrome.desktop"));
+                    assert_eq!(
+                        controller
+                            .launcher
+                            .selection()
+                            .expect("stock Chrome app")
+                            .id,
+                        "google-chrome.desktop"
+                    );
+                });
+                delegate.choose(sel!(chooseApp:), None);
+                pump_until(&delegate, || {
+                    app.windows().iter().any(|window| {
+                        window.isVisible() && window.title().to_string().contains("Google Chrome")
+                    })
+                });
+                SESSIONS.with_borrow_mut(Vec::clear);
                 let workspace = machine.vm_storage(&data.join("VMs")).unwrap().unwrap();
                 use std::os::unix::fs::PermissionsExt;
                 let password = workspace.join("shell/guest-password");
@@ -479,7 +523,7 @@ while :; do sleep 0.1; done
                 };
                 assert_eq!(table.numberOfRows(), 0);
                 println!(
-                    "Create and start VM provisioned a guest with form defaults and loaded its apps."
+                    "Create and start VM provisioned a guest with form defaults, loaded its apps, and opened Google Chrome."
                 );
             }
         }
@@ -509,10 +553,22 @@ while :; do sleep 0.1; done
             .unwrap();
         let delegate = setup(mtm, Host::load(), record_launch, Host::path());
         app.finishLaunching();
+        let menu = delegate
+            .ivars()
+            .borrow()
+            .as_ref()
+            .unwrap()
+            ._status_item
+            .menu(mtm)
+            .unwrap();
+        let setup = menu.itemWithTitle(&text("Set Up omsubsys…")).unwrap();
+        assert!(setup.isEnabled());
+        menu.performActionForItemAtIndex(menu.indexOfItem(&setup));
+        assert!(window(mtm, "Manage Machines").is_some());
+        assert!(window(mtm, "omsubsys").is_none());
         delegate.with(|c| {
             assert!(c.launcher.host.is_none());
             c.show_launchpad_after_prompt = false;
-            c.machines.present();
             c.machines.connect(false);
         });
         let selected = || {
@@ -520,13 +576,16 @@ while :; do sleep 0.1; done
             delegate.with(|c| id = c.launcher.selection().map(|app| app.id));
             id
         };
-        pump_until(&delegate, || selected().as_deref() == Some("calc.desktop"));
+        pump_until(&delegate, || Host::load().is_ok());
+        assert_eq!(selected().as_deref(), Some("calc.desktop"));
         assert!(window(mtm, "Manage Machines").is_none());
         delegate.with(|c| {
             assert!(
                 c.launcher.window.isVisible(),
-                "first SSH connection opens Launchpad"
+                "first SSH connection opens omsubsys"
             );
+            assert!(c.reachability.state() == Connection::Online);
+            assert_eq!(c.launcher.machine_name(), "studio");
             c.launcher.search.setStringValue(&text("missing"));
         });
         assert!(selected().is_none());
@@ -624,7 +683,7 @@ while :; do sleep 0.1; done
         unsafe { connect.performClick(None) };
         let wait_for_retry = |expected| {
             pump_until(&delegate, || {
-                assert!(window(mtm, "omarchy-launchpad").is_none());
+                assert!(window(mtm, "omsubsys").is_none());
                 assert!(Host::load_from(&path).is_err());
                 assert!(!connect.isEnabled());
                 let labels = feedback();
@@ -664,7 +723,7 @@ while :; do sleep 0.1; done
             c.show_launchpad_after_prompt = true;
         });
         pump_until(&delegate, || {
-            assert!(window(mtm, "omarchy-launchpad").is_none());
+            assert!(window(mtm, "omsubsys").is_none());
             count() >= connected_attempts + 2
         });
         std::fs::write(&state, "ready").unwrap();
@@ -744,7 +803,7 @@ while :; do sleep 0.1; done
             found
         });
         delegate.choose(sel!(chooseApp:), None);
-        let expected_title = std::env::var("OMARCHY_LAUNCHPAD_TEST_WINDOW_TITLE").ok();
+        let expected_title = std::env::var("OMSUBSYS_TEST_WINDOW_TITLE").ok();
         let mut rendered_window = None;
         pump_until(&delegate, || {
             app.windows().iter().any(|w| {
@@ -778,14 +837,14 @@ while :; do sleep 0.1; done
             })
         });
         let w = rendered_window.unwrap();
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_CLICK_PROBE").is_some() {
-            let ready = "omarchy-launchpad click probe ready - Chromium";
-            let passed = "omarchy-launchpad click probe passed - Chromium";
+        if std::env::var_os("OMSUBSYS_TEST_CLICK_PROBE").is_some() {
+            let ready = "omsubsys click probe ready - Chromium";
+            let passed = "omsubsys click probe passed - Chromium";
             pump_until(&delegate, || window(mtm, ready).is_some());
             let probe = window(mtm, ready).unwrap();
             let view = probe.contentView().unwrap();
             let size = view.bounds().size;
-            let y = if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_CLICK_BOTTOM_EDGE").is_some() {
+            let y = if std::env::var_os("OMSUBSYS_TEST_CLICK_BOTTOM_EDGE").is_some() {
                 size.height / 20.
             } else {
                 size.height / 2.
@@ -799,7 +858,7 @@ while :; do sleep 0.1; done
             pump_until(&delegate, || window(mtm, passed).is_some());
             println!("Chromium handled the AppKit click.");
         }
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_POINTER_BURST").is_some() {
+        if std::env::var_os("OMSUBSYS_TEST_POINTER_BURST").is_some() {
             pointer_burst(&w);
             let start = Instant::now();
             pump_until(&delegate, || {
@@ -807,7 +866,7 @@ while :; do sleep 0.1; done
                 start.elapsed() > Duration::from_secs(2)
             });
         }
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_TILED_RESIZE").is_some() {
+        if std::env::var_os("OMSUBSYS_TEST_TILED_RESIZE").is_some() {
             let view = w.contentView().unwrap().downcast::<NSImageView>().unwrap();
             for (width, height) in [(840, 680), (1024, 768)] {
                 w.setContentSize(objc2_foundation::NSSize::new(width as f64, height as f64));
@@ -819,7 +878,7 @@ while :; do sleep 0.1; done
                 println!("Mac resize delivered a {width} × {height} source bitmap.");
             }
         }
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_SINGLE_WINDOW").is_some() {
+        if std::env::var_os("OMSUBSYS_TEST_SINGLE_WINDOW").is_some() {
             delegate.choose(sel!(chooseApp:), None);
             let start = Instant::now();
             pump_until(&delegate, || {
@@ -863,7 +922,7 @@ while :; do sleep 0.1; done
         }
     }
     pub fn guest_server_fixture(bundle: &std::path::Path) {
-        use omarchy_launchpad::messages::Input;
+        use omsubsys::messages::Input;
         use remote::guest_server as guest;
 
         fn wait<T: Send + 'static>(task: remote::Task<T>) -> Result<T, String> {
@@ -900,7 +959,7 @@ while :; do sleep 0.1; done
         let app = wait(remote::catalogue(&host).unwrap())
             .unwrap()
             .into_iter()
-            .find(|app| app.id == "omarchy-launchpad-fixture.desktop")
+            .find(|app| app.id == "omsubsys-fixture.desktop")
             .unwrap();
         let first = wait(guest::attach(&host, &app, None).unwrap()).unwrap();
         let old_target = first.target.clone();
@@ -951,10 +1010,10 @@ while :; do sleep 0.1; done
         mac.finishLaunching();
         let delegate = setup(mtm, Ok(host.clone()), open_in_process, Host::path());
         open_in_process(&host, &app).unwrap();
-        let title = "omarchy-launchpad fixture";
+        let title = "omsubsys fixture";
         pump_until(&delegate, || window(mtm, title).is_some());
         let before = window(mtm, title).unwrap();
-        assert_eq!(host.name(), "omarchy-launchpad-fixture");
+        assert_eq!(host.name(), "omsubsys-fixture");
         let mut restart = host.ssh_command();
         restart.arg(format!(
             r#"pkill -TERM -f "^$HOME/.local/bin/launchpad-server-{} _serve$""#,
@@ -995,12 +1054,12 @@ while :; do sleep 0.1; done
         let app = NSApplication::sharedApplication(mtm);
         let delegate = setup(
             mtm,
-            Host::parse("omarchy-launchpad-fixture"),
+            Host::parse("omsubsys-fixture"),
             open_in_process,
             Host::path(),
         );
         app.finishLaunching();
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_DOCK_ONLY").is_some() {
+        if std::env::var_os("OMSUBSYS_TEST_DOCK_ONLY").is_some() {
             dock_smoke(&delegate);
             return;
         }
@@ -1008,14 +1067,14 @@ while :; do sleep 0.1; done
         pump_until(&delegate, || {
             delegate.with(|c| {
                 let l = &mut c.launcher;
-                l.search.setStringValue(&text("omarchy-launchpad smoke"));
+                l.search.setStringValue(&text("omsubsys smoke"));
                 found = l
                     .selection()
-                    .is_some_and(|a| a.id == "omarchy-launchpad-fixture.desktop");
+                    .is_some_and(|a| a.id == "omsubsys-fixture.desktop");
             });
             found
         });
-        if let Some(outage) = std::env::var_os("OMARCHY_LAUNCHPAD_FIXTURE_OUTAGE") {
+        if let Some(outage) = std::env::var_os("OMSUBSYS_FIXTURE_OUTAGE") {
             // Block new connections while the catalogue's SSH master remains open.
             delegate.with(|c| assert!(c.launcher.window.isVisible()));
             let outage = std::path::PathBuf::from(outage);
@@ -1031,7 +1090,7 @@ while :; do sleep 0.1; done
             });
             delegate.show(sel!(showExistingManager:), None);
             delegate.with(|c| assert!(c.launcher.window.isVisible()));
-            println!("Launchpad stayed closed during the SSH outage and reopened after recovery.");
+            println!("omsubsys stayed closed during the SSH outage and reopened after recovery.");
         }
         let start = Instant::now();
         delegate.choose(sel!(chooseApp:), None);
@@ -1041,10 +1100,8 @@ while :; do sleep 0.1; done
             1,
             "duplicate launch while opening"
         );
-        pump_until(&delegate, || {
-            window(mtm, "omarchy-launchpad fixture").is_some()
-        });
-        let w = window(mtm, "omarchy-launchpad fixture").unwrap();
+        pump_until(&delegate, || window(mtm, "omsubsys fixture").is_some());
+        let w = window(mtm, "omsubsys fixture").unwrap();
         delegate.choose(sel!(chooseApp:), None);
         assert_eq!(
             SESSIONS.with_borrow(Vec::len),
@@ -1072,10 +1129,8 @@ while :; do sleep 0.1; done
         view.keyUp(&event(NSEventType::KeyUp));
         pump_until(&delegate, || pixel(&w) == Some([0, 255, 0, 255]));
         println!("AppKit key to changed bitmap: {:?}", start.elapsed());
-        pump_until(&delegate, || {
-            window(mtm, "omarchy-launchpad dialog").is_some()
-        });
-        let dialog = window(mtm, "omarchy-launchpad dialog").unwrap();
+        pump_until(&delegate, || window(mtm, "omsubsys dialog").is_some());
+        let dialog = window(mtm, "omsubsys dialog").unwrap();
         // Pin the dialog size so AppKit's restored frame cannot cover both test points.
         let dialog_size = objc2_foundation::NSSize::new(128., 80.);
         dialog.setContentSize(dialog_size);
@@ -1110,7 +1165,7 @@ while :; do sleep 0.1; done
         // Keep the old AppKit objects alive and reopen the same Linux window.
         delegate.choose(sel!(chooseApp:), None);
         pump_until(&delegate, || {
-            window(mtm, "omarchy-launchpad fixture")
+            window(mtm, "omsubsys fixture")
                 .is_some_and(|reopened| pixel(&reopened) == Some([255, 255, 0, 255]))
         });
         assert!(!w.isVisible());
@@ -1171,15 +1226,15 @@ while :; do sleep 0.1; done
         use objc2_foundation::{NSURL, NSURLLocalizedNameKey};
         use std::{fs, process::Command};
 
-        let ssh_config = std::env::var("OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG").unwrap();
+        let ssh_config = std::env::var("OMSUBSYS_FIXTURE_SSH_CONFIG").unwrap();
         let root = std::path::Path::new(&ssh_config)
             .parent()
             .unwrap()
             .join("Remote Apps");
         let source = std::env::current_exe().unwrap();
-        let host = Host::parse("omarchy-launchpad-fixture").unwrap();
+        let host = Host::parse("omsubsys-fixture").unwrap();
         let app = remote::App {
-            id: "omarchy-launchpad-fixture.desktop".into(),
+            id: "omsubsys-fixture.desktop".into(),
             name: "Fixture & Editor".into(),
             icon: None,
         };
@@ -1223,7 +1278,7 @@ while :; do sleep 0.1; done
                 Command::new("/usr/bin/open")
                     .args([
                         "--env",
-                        &format!("OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG={ssh_config}")
+                        &format!("OMSUBSYS_FIXTURE_SSH_CONFIG={ssh_config}")
                     ])
                     .args(["--stderr"])
                     .arg(root.join("viewer.log"))
@@ -1269,9 +1324,9 @@ fn main() {
     #[cfg(target_os = "macos")]
     if let Some(entry) = dock_apps::entry() {
         viewer_app::run(entry);
-    } else if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_MANAGE_MACHINES").is_some() {
+    } else if std::env::var_os("OMSUBSYS_TEST_MANAGE_MACHINES").is_some() {
         objc2::rc::autoreleasepool(|_| ui::manage_machines());
-    } else if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_OFFLINE").is_some() {
+    } else if std::env::var_os("OMSUBSYS_TEST_OFFLINE").is_some() {
         objc2::rc::autoreleasepool(|_| ui::offline());
     } else if config::playground() {
         // Never let a manually exported flag fall back to the checkout's machine list.
@@ -1280,20 +1335,20 @@ fn main() {
             config::Host::path() == root.join("target.local") && root.join("apps.tsv").is_file(),
             "Launch the isolated profile through scripts/agent-ui"
         );
-        if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_VM_CONNECT").is_some() {
+        if std::env::var_os("OMSUBSYS_TEST_VM_CONNECT").is_some() {
             objc2::rc::autoreleasepool(|_| ui::vm_connect());
-        } else if std::env::var_os("OMARCHY_LAUNCHPAD_TEST_CATALOGUE").is_some() {
+        } else if std::env::var_os("OMSUBSYS_TEST_CATALOGUE").is_some() {
             objc2::rc::autoreleasepool(|_| ui::catalogue());
         } else {
             ui::playground();
         }
-    } else if let Some(bundle) = std::env::var_os("OMARCHY_LAUNCHPAD_TEST_GUEST_BUNDLE") {
+    } else if let Some(bundle) = std::env::var_os("OMSUBSYS_TEST_GUEST_BUNDLE") {
         ui::guest_server_fixture(std::path::Path::new(&bundle));
-    } else if std::env::var_os("OMARCHY_LAUNCHPAD_FIXTURE_SSH_CONFIG").is_some() {
+    } else if std::env::var_os("OMSUBSYS_FIXTURE_SSH_CONFIG").is_some() {
         objc2::rc::autoreleasepool(|_| ui::smoke());
-    } else if let Ok(id) = std::env::var("OMARCHY_LAUNCHPAD_TEST_ICON_ID") {
+    } else if let Ok(id) = std::env::var("OMSUBSYS_TEST_ICON_ID") {
         objc2::rc::autoreleasepool(|_| ui::remote_icon(&id));
-    } else if let Ok(id) = std::env::var("OMARCHY_LAUNCHPAD_TEST_DESKTOP_ID") {
+    } else if let Ok(id) = std::env::var("OMSUBSYS_TEST_DESKTOP_ID") {
         objc2::rc::autoreleasepool(|_| ui::live(&id));
     } else {
         println!("Native fixture available through scripts/test-native.");

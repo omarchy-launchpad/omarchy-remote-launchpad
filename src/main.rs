@@ -43,18 +43,18 @@ fn main() {
             Ok(Some(lock)) => lock,
             Ok(None) => {
                 ui::activate_existing();
-                eprintln!("omarchy-launchpad is already running.");
+                eprintln!("omsubsys is already running.");
                 return;
             }
             Err(error) => {
-                eprintln!("Cannot acquire the omarchy-launchpad instance lock: {error}");
+                eprintln!("Cannot acquire the omsubsys instance lock: {error}");
                 return;
             }
         };
         ui::run();
     }
     #[cfg(not(target_os = "macos"))]
-    eprintln!("omarchy-launchpad requires macOS.");
+    eprintln!("omsubsys requires macOS.");
 }
 
 #[cfg(target_os = "macos")]
@@ -62,7 +62,7 @@ fn check_target(action: &str) -> Result<(), String> {
     let host = match std::env::args().skip(2).collect::<Vec<_>>().as_slice() {
         [target] => config::Host::parse(target)?,
         [] if action == "--check-target" => config::Host::load()?,
-        _ => return Err(format!("Usage: omarchy-launchpad {action} DESTINATION")),
+        _ => return Err(format!("Usage: omsubsys {action} DESTINATION")),
     };
     if action == "--install-agent" {
         let task = remote::install_agent(&host)?;

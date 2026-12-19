@@ -421,7 +421,7 @@ pub fn install_agent(host: &Host) -> Result<Task<()>, String> {
                 io::copy(&mut stdout, &mut io::sink()).map(|_| ())
             });
         }
-        return Err("Use a release build to install the bridge agent from Launchpad.".into());
+        return Err("Use a release build to install the bridge agent from omsubsys.".into());
     };
     install_linux_bundle(host, &path, server)
 }

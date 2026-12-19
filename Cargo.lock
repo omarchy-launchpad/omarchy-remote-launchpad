@@ -141,7 +141,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "omarchy-launchpad"
+name = "omsubsys"
 version = "0.1.0"
 dependencies = [
  "gliff-proto",
@@ -286,7 +286,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "x11-bridge-protocol"
 version = "0.1.0"
-source = "git+https://github.com/omarchy-launchpad/x11-bridge.git?rev=68b738944eedebe4882bff5d2009108c08752b59#68b738944eedebe4882bff5d2009108c08752b59"
+source = "git+https://github.com/omsubsys/x11-bridge.git?rev=68b738944eedebe4882bff5d2009108c08752b59#68b738944eedebe4882bff5d2009108c08752b59"
 
 [[package]]
 name = "zmij"

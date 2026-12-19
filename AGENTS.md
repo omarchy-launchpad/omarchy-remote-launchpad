@@ -1,4 +1,4 @@
-# Launchpad development
+# omsubsys development
 
 Start with `git status --short`. Keep local targets, machine lists, VM disks and
 unrelated edits intact. Run `./scripts/agent-setup` once per checkout or after
@@ -11,7 +11,7 @@ sibling bridge checkout if absent. Existing bridge edits stay in place.
 | --- | --- | --- |
 | Model, parsing, guest helpers | `make test-fast` | Offline Rust unit and Python tests |
 | Machine management, offline state, catalogue | `make test-ui` | AppKit assertions on a logged-in Mac, temporary profile, fake VM and catalogue |
-| Focus, copy, layout, keyboard flow | `./scripts/agent-ui fresh` or `./scripts/agent-ui catalogue` | Interactive Launchpad Lab, separate Dock app, simulated SSH and launches |
+| Focus, copy, layout, keyboard flow | `./scripts/agent-ui fresh` or `./scripts/agent-ui catalogue` | Interactive omsubsys Lab, separate Dock app, simulated SSH and launches |
 | Remote window, input, reconnect, Dock | `./scripts/test-native` | Docker, real SSH to disposable Xvfb, Linux fixture pixels and input |
 | VM boot, install, unlock, release menu | Disposable Omarchy guest and release build | Actual guest or release evidence required |
 
@@ -29,7 +29,7 @@ and an available economical model such as `gpt-6-luna`. Keep implementation
 and review separate. Escalate only reproducible failures or unclear visual
 evidence. Without delegation, run the same task directly.
 
-> Use computer use only on Launchpad Lab (dev.omarchy.launchpad.lab).
+> Use computer use only on omsubsys Lab (dev.omarchy.omsubsys.lab).
 > Find Code Editor by keyboard after trying a search with no matches.
 > Press Return. Report visible labels, focus, disabled controls, exact actions
 > and final status. Stop if the app is unavailable. Leave it open.

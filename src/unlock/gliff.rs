@@ -1,4 +1,4 @@
-//! Gliff lock-screen input over omarchy-launchpad's authenticated SSH connection.
+//! Gliff lock-screen input over omsubsys's authenticated SSH connection.
 use crate::{config::Host, remote::Task};
 use gliff_proto::{
     frame::{HEADER_LEN, MAX_FRAME_BODY, MAX_PAYLOAD},

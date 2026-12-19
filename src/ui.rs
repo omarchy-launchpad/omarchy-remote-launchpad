@@ -54,9 +54,9 @@ struct StatusMenu {
 }
 
 impl StatusMenu {
-    fn update(&self, host: Option<&Host>, connection: Connection) {
-        let (label, color) = match (host, connection) {
-            (None, _) => ("Not configured", NSColor::secondaryLabelColor()),
+    fn update(&self, machine: Option<&str>, connection: Connection) {
+        let (label, color) = match (machine, connection) {
+            (None, _) => ("Setup needed", NSColor::secondaryLabelColor()),
             (_, Connection::Checking) => ("Checking…", NSColor::secondaryLabelColor()),
             (_, Connection::Online) => ("Running", NSColor::systemGreenColor()),
             (_, Connection::Offline) => ("Offline", NSColor::secondaryLabelColor()),
@@ -64,10 +64,14 @@ impl StatusMenu {
         self.connection
             .setStringValue(&text(&format!("●  {label}")));
         self.connection.setTextColor(Some(&color));
-        self.host
-            .setStringValue(&text(host.map_or("Not configured", Host::name)));
+        self.host.setStringValue(&text(machine.unwrap_or("—")));
+        self.open.setTitle(&text(if machine.is_some() {
+            "Show omsubsys…"
+        } else {
+            "Set Up omsubsys…"
+        }));
         self.open
-            .setEnabled(host.is_none() || connection == Connection::Online);
+            .setEnabled(machine.is_none() || connection == Connection::Online);
         self.unlock.setEnabled(connection == Connection::Online);
     }
 }
@@ -132,7 +136,7 @@ fn status_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>,
 
     let (open, unlock) = unsafe {
         let open = menu.addItemWithTitle_action_keyEquivalent(
-            &text("Show Launchpad…"),
+            &text("Show omsubsys…"),
             Some(sel!(showExistingManager:)),
             &text(""),
         );
@@ -194,19 +198,32 @@ struct Controller {
 impl Controller {
     fn configure(&mut self, host: Result<Host, String>) {
         self.machines.set_current(host.as_ref().ok());
-        self.launcher.configure(host);
+        let machine = host
+            .as_ref()
+            .ok()
+            .and_then(|host| self.machines.display_name(host));
+        self.launcher.configure(host, machine.as_deref());
         self.reachability = Reachability::new();
-        self.status_menu
-            .update(self.launcher.host.as_ref(), self.reachability.state());
+        self.update_status_menu();
+    }
+
+    fn update_status_menu(&self) {
+        let machine = self.launcher.machine_name();
+        self.status_menu.update(
+            self.launcher.host.as_ref().map(|_| machine.as_str()),
+            self.reachability.state(),
+        );
     }
 
     fn can_show_launchpad(&self) -> bool {
-        self.launcher.host.is_none()
-            || (self.reachability.state() == Connection::Online
-                && !self.launcher.waiting_for_vm_catalogue())
+        self.reachability.state() == Connection::Online && !self.launcher.waiting_for_vm_catalogue()
     }
 
     fn show_launchpad(&mut self) {
+        if self.launcher.host.is_none() {
+            self.machines.present();
+            return;
+        }
         if !self.can_show_launchpad() {
             if self.launcher.waiting_for_vm_catalogue() {
                 self.show_launchpad_after_prompt = true;
@@ -219,7 +236,9 @@ impl Controller {
     }
 
     fn reopen(&mut self) {
-        if self.can_show_launchpad() {
+        if self.launcher.host.is_none() {
+            self.machines.present();
+        } else if self.can_show_launchpad() {
             self.launcher.present();
             self.lock_prompt.resume();
         }
@@ -249,26 +268,19 @@ impl Controller {
 
     fn tick(&mut self, mtm: MainThreadMarker) {
         if let Some((host, apps)) = self.machines.tick() {
-            let is_vm = matches!(host, Host::LocalVm { .. });
-            let show_catalogue = self.launcher.host.is_none() || is_vm;
             self.configure(Ok(host));
-            if is_vm {
-                self.reachability.confirm();
-                self.status_menu
-                    .update(self.launcher.host.as_ref(), Connection::Online);
-                self.launcher.set_install_available(true);
-                self.launcher.set_apps(apps);
-            }
-            if show_catalogue {
-                self.machines.dismiss();
-                self.show_launchpad_after_prompt = true;
-            }
+            self.reachability.confirm();
+            self.update_status_menu();
+            self.launcher.set_install_available(true);
+            self.launcher.set_apps(apps);
+            self.machines.dismiss();
+            self.show_launchpad_after_prompt = true;
         }
         if let Some(host) = &self.launcher.host {
             let previous = self.reachability.state();
             let connection = self.reachability.tick(host);
             if connection != previous {
-                self.status_menu.update(Some(host), connection);
+                self.update_status_menu();
                 self.launcher
                     .set_install_available(connection == Connection::Online);
                 match connection {
@@ -356,6 +368,8 @@ define_class!(
         fn add_remote(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.begin_add(NewMachine::Remote)); }
         #[unsafe(method(createLocalVM:))]
         fn create_vm(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.begin_add(NewMachine::Vm)); }
+        #[unsafe(method(toggleVmOptions:))]
+        fn toggle_vm_options(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.toggle_vm_options()); }
         #[unsafe(method(vmSpecsChanged:))]
         fn vm_specs_changed(&self, _: Option<&AnyObject>) { self.with(|c| c.machines.show_spec_values()); }
         #[unsafe(method(saveMachine:))]
@@ -414,7 +428,7 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _: Option<&AnyObject>) {
             #[cfg(debug_assertions)]
-            if std::env::var_os("OMARCHY_LAUNCHPAD_DEV_RELOAD_FILE")
+            if std::env::var_os("OMSUBSYS_DEV_RELOAD_FILE")
                 .is_some_and(|p| std::path::Path::new(&p).exists()) {
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
                 return;
@@ -445,8 +459,8 @@ impl Delegate {
         alert.setInformativeText(&text(concat!(
             "In Omarchy Terminal, run omarchy pkg add followed by the package name. ",
             "If prompted, enter your guest password.\n\n",
-            "Then return to Launchpad and click Refresh to find the new app. ",
-            "Apps with a desktop launcher appear in Launchpad."
+            "Then return to omsubsys and click Refresh to find the new app. ",
+            "Apps with a desktop launcher appear in omsubsys."
         )));
         alert.addButtonWithTitle(&text("Open Omarchy Terminal"));
         alert
@@ -595,10 +609,7 @@ fn setup(
 fn build_menu(app: &NSApplication, mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
     for (title, entries) in [
-        (
-            "omarchy-launchpad",
-            vec![("Quit omarchy-launchpad", sel!(terminate:), "q")],
-        ),
+        ("omsubsys", vec![("Quit omsubsys", sel!(terminate:), "q")]),
         (
             "Edit",
             vec![

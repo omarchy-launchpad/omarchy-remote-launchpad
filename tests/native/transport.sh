@@ -16,7 +16,7 @@ case "$1" in
                 starting-desktop) echo 'Omarchy Xwayland is not ready.' >&2; exit 75 ;;
                 missing-agent)
                     case "$1" in
-                        *'exec "$server" connect') echo 'Install the guest server using Set up access in Launchpad, or disable guest server mode.' >&2 ;;
+                        *'exec "$server" connect') echo 'Install the guest server using Set up access in omsubsys, or disable guest server mode.' >&2 ;;
                         *) echo 'Use Set up access in Manage Machines to install the bridge agent.' >&2 ;;
                     esac
                     exit 1

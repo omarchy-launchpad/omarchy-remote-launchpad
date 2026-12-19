@@ -1,10 +1,10 @@
 ---
-name: olaunchpad-troubleshoot
+name: omsubsys-troubleshoot
 description: Diagnose and, when possible, fix failures recorded by make dev.
 disable-model-invocation: true
 ---
 
-# Olaunchpad troubleshooting
+# omsubsys troubleshooting
 
 Treat `errors.txt` as evidence, not a work queue: `make dev` appends across rebuilds and sessions, so old failures can describe code that no longer exists.
 
@@ -17,10 +17,10 @@ Treat `errors.txt` as evidence, not a work queue: `make dev` appends across rebu
    - **local lifecycle/UI** — `src/main.rs`, launcher, viewer, unlock, or dev-reload behavior;
    - **SSH/agent** — `src/remote.rs`, `omarchy-launchpad.local`, system SSH, and the sibling `../x11-bridge` checkout;
    - **window capture/input/video** — the window stream plus the sibling agent/protocol implementation.
-4. Test the leading hypothesis with the narrowest non-destructive probe. Prefer current source inspection and focused tests. Use `cargo build --locked --bin omarchy-launchpad` for a build incident. Use read-only SSH or remote-agent probes for transport incidents. Preserve the running `make dev` process; do not start another watcher or app instance merely to reproduce a log line.
+4. Test the leading hypothesis with the narrowest non-destructive probe. Prefer current source inspection and focused tests. Use `cargo build --locked --bin omsubsys` for a build incident. Use read-only SSH or remote-agent probes for transport incidents. Preserve the running `make dev` process; do not start another watcher or app instance merely to reproduce a log line.
 5. Distinguish cause from noise. In particular:
    - `Blocking waiting for file lock` is contention unless it persists or ends in failure.
-   - `omarchy-launchpad is already running` means a second launch handed off to the existing instance.
+   - `omsubsys is already running` means a second launch handed off to the existing instance.
    - `Build failed. Keeping previous app running` reports fallback behavior; the preceding compiler diagnostic is the cause.
    - Native Wayland, single-instance, obscured-window, route-to-host, and decoder messages are separate failure classes even when adjacent.
 6. Compare every historical diagnostic with the current tree before changing code. A successful focused probe retires that old incident; continue only if a newer actionable incident remains.
